@@ -312,6 +312,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          # 1) 写 prompt.txt（保持和之前相同的提示词）
           {
             printf '%s\n' "You are a release manager. Below is the list of commits in the project between the previous release (${PREV_TAG:-first release}) and ${VERSION}."
             printf '%s\n' "Please produce a concise, professional, user-facing Release Notes document. Requirements:"
@@ -325,21 +326,47 @@ jobs:
             printf '%s\n' "${COMMIT_LOG}"
           } > prompt.txt
 
-          PAYLOAD=$(jq -n \
-            --arg sys "You are a professional software release manager, skilled at writing release notes." \
-            --rawfile user prompt.txt \
-            '{model: "openai/gpt-4o-mini", messages: [{role: "system", content: $sys}, {role: "user", content: $user}], temperature: 0.4}')
+          # 2) 用 python3 构造 JSON payload（避免 jq 的输入解析问题）
+          python3 -c '
+          import json, sys
+          prompt = sys.stdin.read()
+          sys_prompt = "You are a professional software release manager, skilled at writing release notes."
+          print(json.dumps({
+              "model": "openai/gpt-4o-mini",
+              "messages": [
+                  {"role": "system", "content": sys_prompt},
+                  {"role": "user", "content": prompt},
+              ],
+              "temperature": 0.4,
+          }, ensure_ascii=False))
+          ' < prompt.txt > payload.json
 
-          RESP=$(curl -sS -X POST "https://models.github.ai/inference/chat/completions" \
+          # 3) 调用 GitHub Models，带上状态码方便诊断
+          HTTP_CODE=$(curl -sS -o response.json -w '%{http_code}' \
+            -X POST "https://models.github.ai/inference/chat/completions" \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Content-Type: application/json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d "$PAYLOAD")
+            --data-binary @payload.json)
 
-          BODY=$(echo "$RESP" | jq -r '.choices[0].message.content // empty')
+          echo "HTTP status: $HTTP_CODE"
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::warning::GitHub Models returned HTTP $HTTP_CODE. Body:"
+            head -c 2000 response.json || true
+          fi
+
+          # 4) 用 python3 解析响应（失败自动回退）
+          BODY=$(python3 -c '
+          import json, sys
+          try:
+              data = json.load(open("response.json", encoding="utf-8"))
+              print(data["choices"][0]["message"]["content"])
+          except Exception:
+              sys.exit(1)
+          ' 2>/dev/null || true)
 
           if [ -z "$BODY" ]; then
-            echo "::warning::AI generation failed, falling back to raw commit list. Response: $RESP"
+            echo "::warning::AI generation failed, falling back to raw commit list."
             printf '## Changes (%s)\n\n%s\n' "$VERSION" "$COMMIT_LOG" > release_notes.md
           else
             printf '%s\n' "$BODY" > release_notes.md
@@ -347,7 +374,6 @@ jobs:
 
           echo "## Generated release notes preview" >> "$GITHUB_STEP_SUMMARY"
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
