@@ -1,4 +1,7 @@
-name: Build & Release (manual)
+name: Build, Test & Release
+
+# Single pipeline: compile -> test -> package (always) -> release notes with
+# the detailed test report. Replaces the former tests.yml + release.yml.
 on:
   workflow_dispatch:
     inputs:
@@ -13,30 +16,39 @@ on:
         default: false
         type: boolean
       build_linux:
-        description: 'Build for Linux'
+        description: 'Build and test for Linux'
         required: false
         default: true
         type: boolean
       build_macos:
-        description: 'Build for macOS'
+        description: 'Build and test for macOS'
         required: false
         default: true
         type: boolean
       build_windows:
-        description: 'Build for Windows'
+        description: 'Build and test for Windows'
+        required: false
+        default: true
+        type: boolean
+      run_tests:
+        description: 'Run the test suite after building (packaging happens either way)'
         required: false
         default: true
         type: boolean
       create_release:
-        description: 'Create a GitHub Release (non-draft) from the build artifacts'
+        description: 'Create a GitHub Release with the packages and the test report'
         required: false
         default: true
         type: boolean
+permissions:
+  contents: read
+  checks: write
 env:
+  CI: true
   VERSION: ${{ inputs.version }}
 jobs:
   prepare:
-    name: Prepare build matrix
+    name: Prepare matrix
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
@@ -53,8 +65,9 @@ jobs:
           MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"]=="true"]}))')
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "selected matrix: $MATRIX"
+
   build:
-    name: Build on ${{ matrix.os }}
+    name: Build & test on ${{ matrix.os }}
     needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
@@ -64,16 +77,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # ---------------- dependencies ----------------
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential cmake ninja-build \
             qt6-base-dev liblzma-dev libsqlite3-dev zlib1g-dev \
             libgl1-mesa-dev libglew-dev libglu1-mesa-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
             libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
-
       - name: Install LLVM (Linux)
         if: runner.os == 'Linux' && inputs.with_llvm
         run: sudo apt-get install -y llvm-dev libclang-dev clang lld
@@ -81,12 +95,12 @@ jobs:
       - name: Install deps (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install qt@6 xz sqlite glew sdl2 sdl2_image sdl2_mixer sdl2_ttf
+          brew install qt@6 xz sqlite glew sdl2 sdl2_image sdl2_mixer sdl2_ttf ninja coreutils
           QT_PREFIX=$(brew --prefix qt@6)
           XZ_PREFIX=$(brew --prefix xz)
           SQLITE_PREFIX=$(brew --prefix sqlite)
           echo "CMAKE_PREFIX_PATH=$QT_PREFIX:$XZ_PREFIX:$SQLITE_PREFIX" >> "$GITHUB_ENV"
-
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS' && inputs.with_llvm
         run: |
@@ -112,25 +126,22 @@ jobs:
             mingw-w64-x86_64-SDL2_image
             mingw-w64-x86_64-SDL2_mixer
             mingw-w64-x86_64-SDL2_ttf
-
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows' && inputs.with_llvm
         shell: msys2 {0}
         run: pacman -S --noconfirm --needed mingw-w64-x86_64-llvm mingw-w64-x86_64-clang mingw-w64-x86_64-lld
-
       - name: Set CMAKE_PREFIX_PATH (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: echo "CMAKE_PREFIX_PATH=/mingw64" >> "$GITHUB_ENV"
 
+      # ---------------- compile ----------------
       - name: Configure (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           LLVM_EXTRA=""
-          if [ "${{ inputs.with_llvm }}" = "true" ]; then
-            LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"
-          fi
+          if [ "${{ inputs.with_llvm }}" = "true" ]; then LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"; fi
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
@@ -141,15 +152,12 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
-
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           LLVM_EXTRA=""
-          if [ "${{ inputs.with_llvm }}" = "true" ]; then
-            LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"
-          fi
+          if [ "${{ inputs.with_llvm }}" = "true" ]; then LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"; fi
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
@@ -160,12 +168,10 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
-
       - name: Build (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: cmake --build build --config Release --parallel
-
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -176,11 +182,13 @@ jobs:
             exit 1
           }
 
-      - name: Stage binaries (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Stage binaries (Unix)
+        if: always()
         shell: bash
         run: |
-          mkdir -p staged/vortex staged/vmake
+          mkdir -p bin staged/vortex staged/vmake
+          cp -f build/bin/* bin/ 2>/dev/null || true
+          chmod +x bin/* 2>/dev/null || true
           cp build/bin/vortex build/bin/vortex_editor staged/vortex/ 2>/dev/null || true
           cp build/bin/vtcc build/bin/vtpm staged/vortex/ 2>/dev/null || true
           cp build/bin/*.dll build/bin/*.so build/bin/*.dylib staged/vortex/ 2>/dev/null || true
@@ -189,13 +197,13 @@ jobs:
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
           cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
-          ls -la staged/vortex staged/vmake
-
+          ls -la staged/vortex staged/vmake || true
       - name: Stage binaries (Windows)
-        if: runner.os == 'Windows'
+        if: always()
         shell: msys2 {0}
         run: |
-          mkdir -p staged/vortex staged/vmake
+          mkdir -p bin staged/vortex staged/vmake
+          cp -f build/bin/* bin/ 2>/dev/null || true
           cp build/bin/vortex.exe build/bin/vtcc.exe build/bin/vtpm.exe staged/vortex/ 2>/dev/null || true
           cp build/bin/vortex_editor.exe staged/vortex/ 2>/dev/null || true
           cp build/bin/*.dll staged/vortex/ 2>/dev/null || true
@@ -206,43 +214,144 @@ jobs:
           cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
 
           WINDEPLOYQT=$(command -v windeployqt || command -v windeployqt6 || true)
-
-          for target in staged/vortex staged/vmake; do
+          for target in staged/vortex staged/vmake bin; do
             while read -r exe; do
               [ -f "$exe" ] || continue
               if [ -n "$WINDEPLOYQT" ]; then
                 "$WINDEPLOYQT" "$exe" --no-translations --compiler-runtime || true
               fi
               while read -r dll; do
-                if [ -f "$dll" ]; then
-                  cp -f "$dll" "$target/" 2>/dev/null || true
-                fi
+                if [ -f "$dll" ]; then cp -f "$dll" "$target/" 2>/dev/null || true; fi
               done < <(ldd "$exe" 2>/dev/null | awk '{print $3}' | grep '^/mingw64/bin/' || true)
             done < <(find "$target" -maxdepth 1 -name '*.exe' 2>/dev/null)
           done
+          ls -la staged/vortex staged/vmake || true
 
-          echo "--- vortex contents ---"
-          ls -la staged/vortex
-          echo "--- vmake contents ---"
-          ls -la staged/vmake
+      # ---------------- test (failures must not block packaging) ----------------
+      - name: Smoke test vmake (Unix)
+        if: ${{ always() && inputs.run_tests && runner.os != 'Windows' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ -f bin/vmake ]; then
+            bin/vmake --version
+            rm -rf /tmp/vmake-hello /tmp/vmake-vtapp
+            bin/vmake -S vmake/examples/hello -B /tmp/vmake-hello -G Ninja
+            bin/vmake --build /tmp/vmake-hello
+            /tmp/vmake-hello/bin/hello
+            bin/vmake -S vmake/examples/vtapp -B /tmp/vmake-vtapp -G Ninja
+            bin/vmake --run /tmp/vmake-vtapp | grep -v '^-- ' > /tmp/vtapp.run.txt
+            grep -q "done" /tmp/vtapp.run.txt
+          else
+            echo "vmake not found, skipping smoke test."
+          fi
+      - name: Smoke test vmake (Windows)
+        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' }}
+        continue-on-error: true
+        shell: msys2 {0}
+        run: |
+          if [ -f bin/vmake.exe ]; then
+            ./bin/vmake.exe --version
+            rm -rf /tmp/vmake-hello /tmp/vmake-vtapp
+            ./bin/vmake.exe -S vmake/examples/hello -B /tmp/vmake-hello -G Ninja
+            ./bin/vmake.exe --build /tmp/vmake-hello
+            /tmp/vmake-hello/bin/hello.exe
+            ./bin/vmake.exe -S vmake/examples/vtapp -B /tmp/vmake-vtapp -G Ninja
+            ./bin/vmake.exe --run /tmp/vmake-vtapp | grep -v '^-- ' > /tmp/vtapp.run.txt
+            if [ -f bin/vtcc.exe ]; then
+              ./bin/vmake.exe --build /tmp/vmake-vtapp
+              /tmp/vmake-vtapp/bin/vtapp.exe > /tmp/vtapp.exe.txt
+              diff /tmp/vtapp.run.txt /tmp/vtapp.exe.txt
+            fi
+          else
+            echo "vmake.exe not found, skipping smoke test."
+          fi
 
+      - name: Run tests (Linux/macOS)
+        if: ${{ always() && inputs.run_tests && runner.os != 'Windows' }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
+            -j 4 -t 90 -Retries 2 -InterpOnly -a -JUnit "report-${{ matrix.os }}.xml"
+      - name: Run tests (Windows, interpreter-only)
+        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' && !inputs.with_llvm }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
+            -j 4 -t 90 -Retries 2 -InterpOnly -a -JUnit "report-${{ matrix.os }}.xml"
+      - name: Run tests (Windows, full golden)
+        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' && inputs.with_llvm }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          $env:VORTEX_GCC_DIR = "C:/msys64/mingw64"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
+            -j 4 -t 120 -a -JUnit "report-${{ matrix.os }}.xml"
+
+      - name: Publish test report
+        uses: dorny/test-reporter@v1
+        if: ${{ always() && inputs.run_tests }}
+        continue-on-error: true
+        with:
+          name: Vortex Tests (${{ matrix.os }})
+          path: tests/report-*.xml
+          reporter: java-junit
+          fail-on-error: false
+          fail-on-empty: false
+      - name: Upload test report
+        uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.run_tests }}
+        continue-on-error: true
+        with:
+          name: test-report-${{ matrix.os }}
+          path: tests/report-*.xml
+          if-no-files-found: warn
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          REPORT=$(ls tests/report-*.xml 2>/dev/null | head -1 || true)
+          PY=$(command -v python3 || command -v python || true)
+          {
+            echo "### Vortex tests — ${{ runner.os }}"
+            echo
+            if [ -n "$REPORT" ]; then
+              grep -o 'tests="[0-9]*" failures="[0-9]*" skipped="[0-9]*"' "$REPORT" | head -1
+              echo
+              if [ -n "$PY" ]; then "$PY" tests/summarize.py --reports tests --failures-only; fi
+            else
+              echo "No report was produced."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------------- package (always, regardless of test outcome) ----------------
       - name: Upload vortex artifact
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: vortex-${{ matrix.os }}
           path: staged/vortex/
-
+          if-no-files-found: warn
+          overwrite: true
       - name: Upload vmake artifact
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: vmake-${{ matrix.os }}
           path: staged/vmake/
+          if-no-files-found: warn
+          overwrite: true
 
   release:
-    name: Create GitHub Release
+    name: Release with test report
     needs: build
+    # Runs even when some tests failed; skipped only if the user disabled it.
+    if: ${{ always() && inputs.create_release }}
     runs-on: ubuntu-latest
-    if: ${{ inputs.create_release && needs.build.result == 'success' }}
     permissions:
       contents: write
       models: read
@@ -258,13 +367,21 @@ jobs:
           path: dist
           merge-multiple: false
 
-      - name: Build release zip per platform
+      - name: Build release zips and test-report bundle
+        shell: bash
         run: |
+          set -euo pipefail
           cd dist
           for d in */; do
-            plat="${d%/}"
-            zip -r "${plat}.zip" "$d"
+            name="${d%/}"
+            case "$name" in
+              vortex-*|vmake-*) zip -r "${name}.zip" "$name" ;;
+            esac
           done
+          REPORT_DIRS=$(ls -d test-report-* 2>/dev/null || true)
+          if [ -n "$REPORT_DIRS" ]; then
+            zip -r test-reports.zip $REPORT_DIRS
+          fi
           ls -la
 
       - name: Collect commit log since last release
@@ -278,28 +395,30 @@ jobs:
           PREV_TAG=$(gh release list --limit 100 --exclude-drafts \
             --json tagName,createdAt \
             --jq "[.[] | select(.tagName != \"$CURRENT_TAG\")] | sort_by(.createdAt) | reverse | .[0].tagName // empty")
-
           if [ -z "$PREV_TAG" ]; then
-            echo "No previous release found, using last 50 commits."
             LOG=$(git log --pretty=format:'- %s (%h)' --no-merges -n 50)
           else
-            echo "Previous release tag: $PREV_TAG"
             LOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:'- %s (%h)' --no-merges)
           fi
-
-          if [ -z "$LOG" ]; then
-            LOG="(no commits since previous release)"
-          fi
-
-          LOG="${LOG:0:12000}"
-
+          [ -n "$LOG" ] || LOG="(no commits since previous release)"
+          LOG="${LOG:0:10000}"
           printf 'prev_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
           printf 'commit_log<<__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
           printf '%s\n' "$LOG" >> "$GITHUB_OUTPUT"
           printf '__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
 
-          echo "=== commit log preview ==="
-          echo "$LOG" | head -n 40
+      - name: Summarize test results
+        id: tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/summarize.py --reports dist \
+            --out-md test_summary.md --out-json test_summary.json
+          {
+            printf 'summary<<__GH_AW_EOF__\n'
+            cat test_summary.md
+            printf '__GH_AW_EOF__\n'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate release notes with AI
         id: notes
@@ -307,74 +426,79 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PREV_TAG: ${{ steps.commits.outputs.prev_tag }}
           COMMIT_LOG: ${{ steps.commits.outputs.commit_log }}
+          TEST_SUMMARY: ${{ steps.tests.outputs.summary }}
           VERSION: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
 
-          # 1) 写 prompt.txt（保持和之前相同的提示词）
           {
-            printf '%s\n' "You are a release manager. Below is the list of commits in the project between the previous release (${PREV_TAG:-first release}) and ${VERSION}."
-            printf '%s\n' "Please produce a concise, professional, user-facing Release Notes document. Requirements:"
-            printf '%s\n' "1. Use Markdown format;"
-            printf '%s\n' "2. Group entries into '✨ Features (feat)', '🐛 Fixes (fix)', '⚡ Performance (perf)', '♻️ Refactor (refactor)', '📝 Docs (docs)', '🔧 Other' - omit any category with no entries;"
-            printf '%s\n' "3. If there are any BREAKING CHANGEs, call them out in a prominent block at the top with migration guidance;"
-            printf '%s\n' "4. Keep the wording concise - don't copy commit messages verbatim; merge similar items into one line;"
-            printf '%s\n' "5. End with a short one-line thank-you note."
-            printf '\n'
-            printf '%s\n' "Commit list:"
-            printf '%s\n' "${COMMIT_LOG}"
+            printf '%s\n' "You are a release manager writing GitHub Release Notes for ${VERSION} (previous release: ${PREV_TAG:-none})."
+            printf '%s\n' "You receive: (1) the commit list since the previous release, (2) the automated test report of this build."
+            printf '%s\n' "Produce concise, professional Markdown Release Notes:"
+            printf '%s\n' "1. Group changes into '✨ Features (feat)', '🐛 Fixes (fix)', '⚡ Performance (perf)', '♻️ Refactor (refactor)', '📝 Docs (docs)', '🔧 Other'; omit empty groups;"
+            printf '%s\n' "2. Call out BREAKING CHANGEs at the top with migration guidance;"
+            printf '%s\n' "3. ALWAYS include a section titled '🧪 Test status' that reproduces the per-platform test table and lists every failing/known issue from the test report - do not hide or soften failures;"
+            printf '%s\n' "4. If there are failures, add a short '⚠️ Known issues' list describing the affected behaviour (not just test names);"
+            printf '%s\n' "5. Keep wording concise; end with a one-line thank-you."
+            printf '\n%s\n\n' '=== Commit list ==='
+            printf '%s\n\n' "${COMMIT_LOG}"
+            printf '%s\n' '=== Automated test report ==='
+            printf '%s\n' "${TEST_SUMMARY}"
           } > prompt.txt
 
-          # 2) 用 python3 构造 JSON payload（避免 jq 的输入解析问题）
           python3 -c '
           import json, sys
           prompt = sys.stdin.read()
-          sys_prompt = "You are a professional software release manager, skilled at writing release notes."
           print(json.dumps({
               "model": "openai/gpt-4o-mini",
               "messages": [
-                  {"role": "system", "content": sys_prompt},
+                  {"role": "system", "content": "You are a professional software release manager."},
                   {"role": "user", "content": prompt},
               ],
-              "temperature": 0.4,
+              "temperature": 0.3,
           }, ensure_ascii=False))
           ' < prompt.txt > payload.json
 
-          # 3) 调用 GitHub Models，带上状态码方便诊断
           HTTP_CODE=$(curl -sS -o response.json -w '%{http_code}' \
             -X POST "https://models.github.ai/inference/chat/completions" \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Content-Type: application/json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            --data-binary @payload.json)
+            --data-binary @payload.json) || HTTP_CODE="000"
 
-          echo "HTTP status: $HTTP_CODE"
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "::warning::GitHub Models returned HTTP $HTTP_CODE. Body:"
-            head -c 2000 response.json || true
-          fi
-
-          # 4) 用 python3 解析响应（失败自动回退）
-          BODY=$(python3 -c '
-          import json, sys
+          echo "GitHub Models HTTP status: $HTTP_CODE"
+          BODY=""
+          if [ "$HTTP_CODE" = "200" ]; then
+            BODY=$(python3 -c '
+          import json
           try:
-              data = json.load(open("response.json", encoding="utf-8"))
-              print(data["choices"][0]["message"]["content"])
+              print(json.load(open("response.json", encoding="utf-8"))["choices"][0]["message"]["content"])
           except Exception:
-              sys.exit(1)
-          ' 2>/dev/null || true)
-
-          if [ -z "$BODY" ]; then
-            echo "::warning::AI generation failed, falling back to raw commit list."
-            printf '## Changes (%s)\n\n%s\n' "$VERSION" "$COMMIT_LOG" > release_notes.md
+              pass
+          ' || true)
           else
-            printf '%s\n' "$BODY" > release_notes.md
+            head -c 1500 response.json || true
           fi
 
-          echo "## Generated release notes preview" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$BODY" ]; then
+            printf '%s\n\n' "$BODY" > release_notes.md
+          else
+            echo "::warning::AI generation unavailable; using the deterministic summary."
+            printf '## Changes (%s)\n\n%s\n\n' "$VERSION" "$COMMIT_LOG" > release_notes.md
+          fi
+
+          # Guarantee the test report is present even if the model omits it.
+          if ! grep -qi 'test status' release_notes.md; then
+            printf '\n---\n\n' >> release_notes.md
+            cat test_summary.md >> release_notes.md
+          fi
+
+          echo '## Generated release notes preview' >> "$GITHUB_STEP_SUMMARY"
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Create GitHub Release
+        if: ${{ hashFiles('dist/*.zip') != '' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.version }}
@@ -382,4 +506,6 @@ jobs:
           draft: false
           prerelease: false
           body_path: release_notes.md
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            test_summary.md
