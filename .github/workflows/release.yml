@@ -28,9 +28,9 @@ on:
         default: true
         type: boolean
       create_release:
-        description: 'Create a draft GitHub Release from the build artifacts'
+        description: 'Create a GitHub Release (non-draft) from the build artifacts'
         required: false
-        default: false
+        default: true
         type: boolean
 env:
   VERSION: ${{ inputs.version }}
@@ -63,7 +63,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        
+
       - name: Install deps (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -73,11 +73,11 @@ jobs:
             libgl1-mesa-dev libglew-dev libglu1-mesa-dev \
             libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
             libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
-            
+
       - name: Install LLVM (Linux)
         if: runner.os == 'Linux' && inputs.with_llvm
         run: sudo apt-get install -y llvm-dev libclang-dev clang lld
-        
+
       - name: Install deps (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -86,13 +86,13 @@ jobs:
           XZ_PREFIX=$(brew --prefix xz)
           SQLITE_PREFIX=$(brew --prefix sqlite)
           echo "CMAKE_PREFIX_PATH=$QT_PREFIX:$XZ_PREFIX:$SQLITE_PREFIX" >> "$GITHUB_ENV"
-          
+
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS' && inputs.with_llvm
         run: |
           brew install llvm
           echo "LLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm" >> "$GITHUB_ENV"
-          
+
       - name: Install deps (Windows, MSYS2/MinGW)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -112,17 +112,17 @@ jobs:
             mingw-w64-x86_64-SDL2_image
             mingw-w64-x86_64-SDL2_mixer
             mingw-w64-x86_64-SDL2_ttf
-            
+
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows' && inputs.with_llvm
         shell: msys2 {0}
         run: pacman -S --noconfirm --needed mingw-w64-x86_64-llvm mingw-w64-x86_64-clang mingw-w64-x86_64-lld
-        
+
       - name: Set CMAKE_PREFIX_PATH (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: echo "CMAKE_PREFIX_PATH=/mingw64" >> "$GITHUB_ENV"
-        
+
       - name: Configure (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -141,7 +141,7 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
-            
+
       - name: Configure (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -160,12 +160,12 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
-            
+
       - name: Build (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: cmake --build build --config Release --parallel
-        
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -175,7 +175,7 @@ jobs:
             find build -name "*.a" -o -name "*.dll" -o -name "*.exe" || true
             exit 1
           }
-          
+
       - name: Stage binaries (Linux/macOS)
         if: runner.os != 'Windows'
         shell: bash
@@ -190,7 +190,7 @@ jobs:
           mkdir -p staged/vmake/examples
           cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
           ls -la staged/vortex staged/vmake
-          
+
       - name: Stage binaries (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -204,9 +204,9 @@ jobs:
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
           cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
-          
+
           WINDEPLOYQT=$(command -v windeployqt || command -v windeployqt6 || true)
-          
+
           for target in staged/vortex staged/vmake; do
             while read -r exe; do
               [ -f "$exe" ] || continue
@@ -220,38 +220,44 @@ jobs:
               done < <(ldd "$exe" 2>/dev/null | awk '{print $3}' | grep '^/mingw64/bin/' || true)
             done < <(find "$target" -maxdepth 1 -name '*.exe' 2>/dev/null)
           done
-          
+
           echo "--- vortex contents ---"
           ls -la staged/vortex
           echo "--- vmake contents ---"
           ls -la staged/vmake
-          
+
       - name: Upload vortex artifact
         uses: actions/upload-artifact@v4
         with:
           name: vortex-${{ matrix.os }}
           path: staged/vortex/
-          
+
       - name: Upload vmake artifact
         uses: actions/upload-artifact@v4
         with:
           name: vmake-${{ matrix.os }}
           path: staged/vmake/
-          
+
   release:
     name: Create GitHub Release
     needs: build
     runs-on: ubuntu-latest
     if: ${{ inputs.create_release && needs.build.result == 'success' }}
     permissions:
-      contents: write
+      contents: write   # create release / list tags
+      models: read      # call GitHub Models inference API
     steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # required: need full git history to compute the range
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: false
-          
+
       - name: Build release zip per platform
         run: |
           cd dist
@@ -260,11 +266,106 @@ jobs:
             zip -r "${plat}.zip" "$d"
           done
           ls -la
-          
-      - name: Create GitHub Release (draft)
+
+      - name: Collect commit log since last release
+        id: commits
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CURRENT_TAG="${{ inputs.version }}"
+          # Get the most recent non-draft release tag (excluding the tag we're about to create)
+          PREV_TAG=$(gh release list --limit 100 --exclude-drafts \
+            --json tagName,createdAt \
+            --jq "[.[] | select(.tagName != \"$CURRENT_TAG\")] | sort_by(.createdAt) | reverse | .[0].tagName // empty")
+
+          if [ -z "$PREV_TAG" ]; then
+            echo "No previous release found, using last 50 commits."
+            LOG=$(git log --pretty=format:'- %s (%h)' --no-merges -n 50)
+          else
+            echo "Previous release tag: $PREV_TAG"
+            LOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:'- %s (%h)' --no-merges)
+          fi
+
+          if [ -z "$LOG" ]; then
+            LOG="(no commits since previous release)"
+          fi
+
+          # Limit size: truncate to 12000 chars to stay within model context
+          LOG="${LOG:0:12000}"
+
+          {
+            echo "prev_tag=$PREV_TAG"
+            echo "commit_log<<__GH_AW_EOF__"
+            echo "$LOG"
+            echo "__GH_AW_EOF__"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "=== commit log preview ==="
+          echo "$LOG" | head -n 40
+
+      - name: Generate release notes with AI
+        id: notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ steps.commits.outputs.prev_tag }}
+          COMMIT_LOG: ${{ steps.commits.outputs.commit_log }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROMPT=$(cat <<EOF
+You are a release manager. Below is the list of commits in the project between the previous release (${PREV_TAG:-first release}) and ${VERSION}.
+Please produce a concise, professional, user-facing Release Notes document. Requirements:
+1. Use Markdown format;
+2. Group entries into "✨ Features (feat)", "🐛 Fixes (fix)", "⚡ Performance (perf)", "♻️ Refactor (refactor)", "📝 Docs (docs)", "🔧 Other" — omit any category with no entries;
+3. If there are any BREAKING CHANGEs, call them out in a prominent block at the top with migration guidance;
+4. Keep the wording concise — don't copy commit messages verbatim; merge similar items into one line;
+5. End with a short one-line thank-you note.
+
+Commit list:
+${COMMIT_LOG}
+EOF
+          )
+
+          PAYLOAD=$(jq -n \
+            --arg sys "You are a professional software release manager, skilled at writing release notes." \
+            --arg user "$PROMPT" \
+            '{
+              model: "openai/gpt-4o-mini",
+              messages: [
+                {role: "system", content: $sys},
+                {role: "user", content: $user}
+              ],
+              temperature: 0.4
+            }')
+
+          RESP=$(curl -sS -X POST "https://models.github.ai/inference/chat/completions" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -d "$PAYLOAD")
+
+          BODY=$(echo "$RESP" | jq -r '.choices[0].message.content // empty')
+
+          if [ -z "$BODY" ]; then
+            echo "::warning::AI generation failed, falling back to raw commit list. Response: $RESP"
+            BODY=$'## Changes ('"$VERSION"$')\n\n'"$COMMIT_LOG"
+          fi
+
+          printf '%s\n' "$BODY" > release_notes.md
+
+          echo "## Generated release notes preview" >> "$GITHUB_STEP_SUMMARY"
+          cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.version }}
           name: Vortex ${{ inputs.version }}
-          draft: true
+          draft: false              # publish immediately, no more draft
+          prerelease: false
+          body_path: release_notes.md   # use the AI-generated notes
           files: dist/*.zip
