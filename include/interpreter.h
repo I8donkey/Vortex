@@ -27,6 +27,10 @@ public:
 
     // 定义变量（在当前作用域）
     void define(const std::string& name, ValuePtr value, bool is_const = false);
+    // 定义引用别名：对该名字的读写都转发到 target_env 里的 target 变量
+    void define_alias(const std::string& name, Environment* target_env, const std::string& target);
+    // 返回直接定义该名字的作用域（当前作用域或祖先），找不到返回 nullptr
+    Environment* owner_of(const std::string& name);
     // 查找变量（向上递归）
     ValuePtr& lookup(const std::string& name);
     // 赋值：必须先存在
@@ -47,6 +51,8 @@ public:
 private:
     Environment* parent_ = nullptr;
     std::unordered_map<std::string, std::pair<ValuePtr, bool>> vars_; // value, is_const
+    // 引用别名：name -> (定义目标的作用域, 目标变量名)
+    std::unordered_map<std::string, std::pair<Environment*, std::string>> aliases_;
 };
 
 class Interpreter {
@@ -110,6 +116,10 @@ private:
     // 模块内函数闭包捕获其 globals_ 与 AST(def 指针)，销毁则悬空。
     std::unordered_map<std::string, std::unique_ptr<Interpreter>> user_modules_;
 
+    // A .vtp package used as a namespace (`import pkg` -> pkg.a.f()) keeps one
+    // interpreter per contained .vt module, so their globals/AST stay alive.
+    std::vector<std::unique_ptr<Interpreter>> package_subs_;
+
     std::string module_base_;   // import 用户模块的搜索根（脚本目录 > cwd）
 
     // 由本解释器持有并执行的 Program（供模块导入复用，保活函数 def 指针）
@@ -121,6 +131,16 @@ private:
 
     // 加载用户源码模块（import 未命中 std_modules_ 时）；失败抛 RuntimeError
     ValuePtr load_user_module(const std::string& module);
+    // `import pkg` where pkg.vtp holds several .vt files: returns a module whose
+    // members are those files, named after their basenames. Returns nullptr when
+    // the archive is a plain single-module package (handled by load_user_module).
+    ValuePtr try_load_package_module(const std::string& module);
+    // Parse + run one module source in a fresh sub-interpreter; returns its Module
+    // value and moves the sub-interpreter into `keep` (or user_modules_).
+    ValuePtr build_module_from_source(const std::string& module, const std::string& src,
+                                      const std::string& module_dir,
+                                      std::vector<std::unique_ptr<Interpreter>>* keep,
+                                      std::unique_ptr<Interpreter>* single_holder);
 
     // push/pop scope
     struct ScopeGuard {
@@ -163,14 +183,19 @@ private:
     struct OpOverload {
         const OperatorDeclStmt* decl = nullptr;
         Environment* env = nullptr;
+        int priority = 1;
     };
     std::unordered_map<std::string, OpOverload> op_overloads_;
     // 已声明的 class：类名 -> class 值（供父链回退查找）
     std::unordered_map<std::string, ValuePtr> classes_;
     ControlSignal exec_operator_decl(const OperatorDeclStmt* s);
+    // form: 'p' prefix / 's' postfix / 'b' infix / 'x' bracket (f[a])
     const OpOverload* find_operator(const std::string& op, const std::string& lt,
-                                    const std::string& rt, bool unary) const;
-    ValuePtr call_operator(const OpOverload& ov, const ValuePtr& l, const ValuePtr& r);
+                                    const std::string& rt, char form) const;
+    // When the left operand is a plain variable, its storage is passed via
+    // lval_env/lval_name so a postfix operator body can mutate it in place.
+    ValuePtr call_operator(const OpOverload& ov, const ValuePtr& l, const ValuePtr& r,
+                           Environment* lval_env = nullptr, const std::string& lval_name = "");
     // ---- 外部 C 函数（Lib-O3）----
     // extdef 表：名字 -> 声明（顶层声明；run 前预扫描以支持先调用后声明）
     std::unordered_map<std::string, const ExtDefStmt*> extdefs_;

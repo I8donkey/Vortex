@@ -72,6 +72,7 @@ std::string token_type_name_str(TokenType t) {
         case TokenType::PercentEq: return "%="; case TokenType::StarStarEq: return "**=";
         case TokenType::AmpEq: return "&="; case TokenType::PipeEq: return "|="; case TokenType::CaretEq: return "^=";
         case TokenType::ShlEq: return "<<="; case TokenType::ShrEq: return ">>=";
+        case TokenType::CustomOp: return "custom operator";
         case TokenType::EndOfFile: return "EOF";
         default: break;
     }
@@ -298,8 +299,29 @@ Token Lexer::make_identifier_or_keyword() {
     return tok;
 }
 
-std::vector<Token> Lexer::tokenize() {
-    std::vector<Token> toks;
+// Characters eligible for user-defined operator symbols.
+static bool is_custom_op_char(char c) {
+    switch (c) {
+        case '+': case '-': case '*': case '/': case '%':
+        case '&': case '|': case '^': case '<': case '>':
+        case '=': case '!': case '$':
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Built-in operator spellings (these must keep their normal token types).
+static bool is_builtin_op_symbol(const std::string& s) {
+    static const char* kOps[] = {
+        "+", "-", "*", "/", "//", "%", "**", "&", "&&", "|", "||", "^",
+        "<", "<<", "<=", ">", ">>", ">=", "==", "!=", "=", "!", "=>"
+    };
+    for (const char* op : kOps) if (s == op) return true;
+    return false;
+}
+
+std::vector<Token> Lexer::tokenize() {    std::vector<Token> toks;
     pos_ = 0; line_ = 1; col_ = 1;
     while (pos_ < src_.size()) {
         skip_whitespace_and_comments();
@@ -329,6 +351,18 @@ std::vector<Token> Lexer::tokenize() {
         auto push_op = [&](TokenType t, const std::string& s) {
             tok.type = t; tok.text = s; toks.push_back(tok);
         };
+        // Custom operator symbol: a run of >= 2 identical operator characters that
+        // is not a built-in operator (e.g. "++++", "%%", "$$"), or a lone '$'.
+        if (is_custom_op_char(c)) {
+            size_t run = 1;
+            while (start_pos + run < src_.size() && src_[start_pos + run] == c) ++run;
+            std::string sym = src_.substr(start_pos, run);
+            if ((run >= 2 && !is_builtin_op_symbol(sym)) || c == '$') {
+                for (size_t i = 0; i < run; ++i) advance();
+                push_op(TokenType::CustomOp, sym);
+                continue;
+            }
+        }
         switch (c) {
             case '(': advance(); push_op(TokenType::LParen, "("); continue;
             case ')': advance(); push_op(TokenType::RParen, ")"); continue;

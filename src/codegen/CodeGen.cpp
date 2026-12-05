@@ -548,6 +548,8 @@ LVal Gen::gen_expr(const Expr* e) {
             return gen_binop(static_cast<const BinaryOpExpr*>(e));
         case ExprKind::UnaryOp: {
             auto* u = static_cast<const UnaryOpExpr*>(e);
+            if (u->postfix)
+                throw std::runtime_error("postfix operators are not supported by vtcc; run this script with the interpreter");
             if (u->op == "@") {
                 // @x：取变量槽地址，返回 Ref
                 if (u->operand->kind != ExprKind::Identifier) break;
@@ -3599,6 +3601,9 @@ void Gen::gen_stmt(const Stmt* s) {
                 else if (classes_.count(vd->type->base_name)) t = VType::Object;   // 用户 class
                 else t = VType::Int;
             }
+            for (char sg : vd->sigils)
+                if (sg)
+                    throw std::runtime_error("reference/address variable declarations ('~'/'@') are not supported by vtcc; run this script with the interpreter");
             for (auto& [nm, init] : vd->names) {
                 LVal sv = init ? gen_expr(init.get()) : LVal{t, llvm::Constant::getNullValue(llvm_type(t)), nullptr};
                 // 动态绑定：容器/字符串/实例按初值实际类型（list 声明等）；auto 完全按初值类型

@@ -198,39 +198,36 @@ bool find_module_source(const std::string& module, const std::string& base_dir,
         return dir + sep + f;
     };
     std::vector<unsigned char> bytes;
+    // Search roots: script directory, cwd, then the installed package directories.
+    std::vector<std::string> roots;
+    roots.push_back(base_dir);
+    roots.push_back("");
+    roots.push_back(join(base_dir, "vt_modules"));
+    roots.push_back("vt_modules");
 
-    // 1) <module>.vt（脚本目录优先，其次 cwd）
-    std::string vt = join(base_dir, mod + ".vt");
-    if (read_file(vt, bytes, err)) {
-        out.assign(bytes.begin(), bytes.end());
-        if (found_path) *found_path = vt;
-        return true;
-    }
-    err.clear();
-    vt = mod + ".vt";
-    if (read_file(vt, bytes, err)) {
-        out.assign(bytes.begin(), bytes.end());
-        if (found_path) *found_path = vt;
-        return true;
+    // 1) <module>.vt
+    for (const auto& dir : roots) {
+        std::string vt = join(dir, mod + ".vt");
+        err.clear();
+        if (read_file(vt, bytes, err)) {
+            out.assign(bytes.begin(), bytes.end());
+            if (found_path) *found_path = vt;
+            return true;
+        }
     }
     err.clear();
 
     // 2) <module>.vtp 内名为 "<module>.vt" 的条目
-    std::string vtp = join(base_dir, mod + ".vtp");
-    std::vector<unsigned char> entry;
-    if (read_entry(vtp, mod + ".vt", entry, err)) {
-        out.assign(entry.begin(), entry.end());
-        if (!out.empty() && out.back() != '\n') out.push_back('\n');
-        if (found_path) *found_path = vtp;
-        return true;
-    }
-    err.clear();
-    vtp = mod + ".vtp";
-    if (read_entry(vtp, mod + ".vt", entry, err)) {
-        out.assign(entry.begin(), entry.end());
-        if (!out.empty() && out.back() != '\n') out.push_back('\n');
-        if (found_path) *found_path = vtp;
-        return true;
+    for (const auto& dir : roots) {
+        std::string vtp = join(dir, mod + ".vtp");
+        std::vector<unsigned char> entry;
+        err.clear();
+        if (read_entry(vtp, mod + ".vt", entry, err)) {
+            out.assign(entry.begin(), entry.end());
+            if (!out.empty() && out.back() != '\n') out.push_back('\n');
+            if (found_path) *found_path = vtp;
+            return true;
+        }
     }
     err = "cannot find module '" + module + "' (looked for .vt and .vtp)";
     return false;

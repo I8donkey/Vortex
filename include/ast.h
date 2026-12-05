@@ -86,8 +86,9 @@ struct IdentifierExpr : Expr {
 
 // 一元运算符
 struct UnaryOpExpr : Expr {
-    std::string op;   // "!", "+", "-", "~", "@"
+    std::string op;   // "!", "+", "-", "~", "@" or a custom symbol like "++++"
     ExprPtr operand;
+    bool postfix = false;   // true: `a++++` (operator written after the operand)
     UnaryOpExpr(std::string o, ExprPtr e)
         : Expr(ExprKind::UnaryOp), op(std::move(o)), operand(std::move(e)) {}
 };
@@ -230,6 +231,9 @@ protected:
 struct VarDeclStmt : Stmt {
     TypeSpecPtr type;
     std::vector<std::pair<std::string, ExprPtr>> names; // name, optional init
+    // Per-name sigil: 0 = value, '~' = reference alias (int ~a = b),
+    // '@' = address variable (int @a = b). Empty means all values.
+    std::vector<char> sigils;
     bool destructuring = false;                         // auto [a, b, c] = expr;
     ExprPtr unpack_init;                                // 解构右值（destructuring 时有效）
     VarDeclStmt() : Stmt(StmtKind::VarDecl) {}
@@ -285,8 +289,15 @@ struct ClassDeclStmt : Stmt {
 //   二元： 返回类型 operator 类型 形参 运算符 类型 形参 { 体 }
 struct OperatorDeclStmt : Stmt {
     std::string ret_type;                 // 返回类型名
-    std::string op;                       // 运算符文本（如 "+" / "-" / ">"）
-    bool unary = false;
+    std::string op;                       // 运算符文本（如 "+" / "-" / ">" / "++++"）
+    bool unary = false;                   // prefix form (kept for codegen compatibility)
+    // Form of the operator declaration:
+    //   'p' prefix   `operator(1) $ int a`
+    //   'b' infix    `operator(1) int a + int b`
+    //   's' postfix  `operator(1) int a ++++`
+    //   'x' bracket  `operator(1) float f [int a]`  (op == "[]")
+    char form = 'b';
+    int priority = 1;                     // smaller binds first (>= 1)
     std::string left_type, left_name;     // 左（一元时即唯一）操作数
     std::string right_type, right_name;   // 二元时的右操作数
     std::unique_ptr<BlockStmt> body;

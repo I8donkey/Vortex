@@ -112,6 +112,9 @@ StmtPtr Parser::parse_stmt() {
     if (check(TokenType::Kw_assert)) return parse_assert();
     if (check(TokenType::Kw_match)) return parse_match();
     if (check(TokenType::Kw_class)) return parse_class();
+    // `def operator(...)` is an overload declaration, not a plain function.
+    if (check(TokenType::Kw_def) && peek_t(1) == TokenType::Kw_operator)
+        return parse_operator_decl();
     if (check(TokenType::Kw_def)) return parse_function_def();
     if (check(TokenType::Kw_import) || check(TokenType::Kw_from)) return parse_import();
     if (check(TokenType::Kw_try)) return parse_try();
@@ -166,6 +169,7 @@ StmtPtr Parser::parse_decl_or_stmt() {
         TokenType nxt = peek_t(1);
         if (nxt == TokenType::Identifier || nxt == TokenType::Star ||
             nxt == TokenType::Comma || nxt == TokenType::LBrack ||
+            nxt == TokenType::Tilde || nxt == TokenType::At ||
             is_type_keyword(nxt) || nxt == TokenType::Typ_object) {
             return parse_var_decl();
         }
@@ -230,6 +234,10 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
         if (check(TokenType::Star) && stmt->names.empty()) {
             // del *; 不是声明场景；这里不处理
         }
+        // Reference ('~') / address ('@') sigil before the declared name.
+        char sigil = 0;
+        if (check(TokenType::Tilde)) { sigil = '~'; advance(); }
+        else if (check(TokenType::At)) { sigil = '@'; advance(); }
         Token n = expect(TokenType::Identifier, "variable name");
         std::string name = n.text;
         ExprPtr init;
@@ -237,6 +245,7 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
             init = parse_expr();
         }
         stmt->names.push_back({name, std::move(init)});
+        stmt->sigils.push_back(sigil);
         if (!match(TokenType::Comma)) break;
     }
     end_stmt();
@@ -423,17 +432,36 @@ StmtPtr Parser::parse_class() {
 }
 
 // 顶层 operator 重载声明
-//   一元： 返回类型 operator 运算符 类型 形参 { 体 }
-//   二元： 返回类型 operator 类型 形参 运算符 类型 形参 { 体 }
+//   前缀：<返回类型> operator(<优先级>) 运算符 类型 形参 { 体 }
+//   二元：<返回类型> operator(<优先级>) 类型 形参 运算符 类型 形参 { 体 }
+//   后缀：<返回类型> operator(<优先级>) 类型 形参 运算符 { 体 }
+//   方括号：<返回类型> operator(<优先级>) 类型 形参 [ 类型 形参 ] { 体 }
+// `def operator(...)` 表示无显式返回类型；省略 (优先级) 时默认为 1。
+static bool is_op_symbol_token(TokenType t) {
+    return t == TokenType::CustomOp || is_overloadable_op(t);
+}
+
 StmtPtr Parser::parse_operator_decl() {
     auto stmt = std::make_unique<OperatorDeclStmt>();
-    stmt->ret_type = parse_type_spec()->base_name;
+    if (check(TokenType::Kw_def)) {
+        advance();
+        stmt->ret_type = "object";           // no explicit return type
+    } else {
+        stmt->ret_type = parse_type_spec()->base_name;
+    }
     expect(TokenType::Kw_operator, "operator");
-    if (is_overloadable_op(peek_t())) {
-        // 一元
+    if (match(TokenType::LParen)) {
+        Token p = expect(TokenType::IntLit, "operator priority");
+        stmt->priority = (int)p.int_val;
+        if (stmt->priority < 1) error("operator priority must be >= 1");
+        expect(TokenType::RParen);
+    }
+    if (is_op_symbol_token(peek_t())) {
+        // 前缀一元
         Token op = advance();
         stmt->op = op.text;
         stmt->unary = true;
+        stmt->form = 'p';
         stmt->left_type = parse_type_spec()->base_name;
         stmt->left_name = expect(TokenType::Identifier, "operand name").text;
     } else {
@@ -441,16 +469,32 @@ StmtPtr Parser::parse_operator_decl() {
             error("operator '" + peek().text + "' cannot be overloaded");
         stmt->left_type = parse_type_spec()->base_name;
         stmt->left_name = expect(TokenType::Identifier, "operand name").text;
-        if (!is_overloadable_op(peek_t())) {
-            if (is_forbidden_op_token(peek_t()))
-                error("operator '" + peek().text + "' cannot be overloaded");
-            error("expected an operator in operator declaration");
+        if (match(TokenType::LBrack)) {
+            // 方括号二元形式：f[a]
+            stmt->op = "[]";
+            stmt->form = 'x';
+            stmt->right_type = parse_type_spec()->base_name;
+            stmt->right_name = expect(TokenType::Identifier, "operand name").text;
+            expect(TokenType::RBrack);
+        } else {
+            if (!is_op_symbol_token(peek_t())) {
+                if (is_forbidden_op_token(peek_t()))
+                    error("operator '" + peek().text + "' cannot be overloaded");
+                error("expected an operator in operator declaration");
+            }
+            Token op = advance();
+            stmt->op = op.text;
+            if (check(TokenType::LBrace)) {
+                // 后缀一元：操作数在后，后面直接是函数体
+                stmt->unary = true;
+                stmt->form = 's';
+            } else {
+                stmt->unary = false;
+                stmt->form = 'b';
+                stmt->right_type = parse_type_spec()->base_name;
+                stmt->right_name = expect(TokenType::Identifier, "operand name").text;
+            }
         }
-        Token op = advance();
-        stmt->op = op.text;
-        stmt->unary = false;
-        stmt->right_type = parse_type_spec()->base_name;
-        stmt->right_name = expect(TokenType::Identifier, "operand name").text;
     }
     stmt->body = parse_block();
     return stmt;
@@ -733,8 +777,9 @@ ExprPtr Parser::parse_shift() {
 }
 ExprPtr Parser::parse_add() {
     auto lhs = parse_mul();
-    while (check(TokenType::Plus) || check(TokenType::Minus)) {
-        std::string op = token_type_name_str(advance().type);
+    while (check(TokenType::Plus) || check(TokenType::Minus) || check(TokenType::CustomOp)) {
+        Token t = advance();
+        std::string op = t.text;
         auto rhs = parse_mul();
         lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
@@ -761,6 +806,12 @@ ExprPtr Parser::parse_power() {
 }
 
 ExprPtr Parser::parse_unary() {
+    if (check(TokenType::CustomOp)) {
+        // User-defined prefix symbol, e.g. `$x`.
+        Token t = advance();
+        auto operand = parse_unary();
+        return std::make_unique<UnaryOpExpr>(t.text, std::move(operand));
+    }
     if (match(TokenType::At)) {
         // 取地址 @x
         auto operand = parse_unary();
@@ -854,6 +905,29 @@ ExprPtr Parser::parse_postfix() {
             expect(TokenType::RBrack);
             base = std::make_unique<SubscriptExpr>(std::move(base), std::move(idx));
             continue;
+        }
+        // User-defined postfix symbol (`a++++`): only when nothing that can begin
+        // an operand follows, otherwise it is an infix operator handled below.
+        if (check(TokenType::CustomOp)) {
+            TokenType next = peek(1).type;
+            bool operand_follows = (next == TokenType::IntLit || next == TokenType::FloatLit ||
+                                    next == TokenType::ExtFloatLit || next == TokenType::StringLit ||
+                                    next == TokenType::UniStringLit || next == TokenType::CharLit ||
+                                    next == TokenType::UnicharLit || next == TokenType::TrueLit ||
+                                    next == TokenType::FalseLit || next == TokenType::NoneLit ||
+                                    next == TokenType::Identifier || next == TokenType::LParen ||
+                                    next == TokenType::LBrack || next == TokenType::Bang ||
+                                    next == TokenType::Tilde || next == TokenType::At ||
+                                    next == TokenType::Minus || next == TokenType::Plus ||
+                                    next == TokenType::Kw_not || next == TokenType::Kw_lambda ||
+                                    next == TokenType::CustomOp || is_type_keyword(next));
+            if (!operand_follows) {
+                Token t = advance();
+                auto e = std::make_unique<UnaryOpExpr>(t.text, std::move(base));
+                e->postfix = true;
+                base = std::move(e);
+                continue;
+            }
         }
         break;
     }

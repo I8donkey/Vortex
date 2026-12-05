@@ -116,13 +116,24 @@ static std::string value_type_desc(const ValuePtr& v) {
 
 // ============ Environment ============
 void Environment::define(const std::string& name, ValuePtr value, bool is_const) {
+    aliases_.erase(name);
     vars_[name] = {std::move(value), is_const};
 }
+void Environment::define_alias(const std::string& name, Environment* target_env, const std::string& target) {
+    vars_.erase(name);
+    aliases_[name] = {target_env, target};
+}
+Environment* Environment::owner_of(const std::string& name) {
+    if (vars_.count(name) || aliases_.count(name)) return this;
+    return parent_ ? parent_->owner_of(name) : nullptr;
+}
 bool Environment::has(const std::string& name) const {
-    if (vars_.count(name)) return true;
+    if (vars_.count(name) || aliases_.count(name)) return true;
     return parent_ ? parent_->has(name) : false;
 }
 ValuePtr& Environment::lookup(const std::string& name) {
+    auto ai = aliases_.find(name);
+    if (ai != aliases_.end()) return ai->second.first->lookup(ai->second.second);
     auto it = vars_.find(name);
     if (it != vars_.end()) return it->second.first;
     if (parent_) return parent_->lookup(name);
@@ -130,6 +141,8 @@ ValuePtr& Environment::lookup(const std::string& name) {
                        suggest::did_you_mean(name, all_names()));
 }
 void Environment::assign(const std::string& name, ValuePtr value) {
+    auto ai = aliases_.find(name);
+    if (ai != aliases_.end()) { ai->second.first->assign(ai->second.second, std::move(value)); return; }
     auto it = vars_.find(name);
     if (it != vars_.end()) {
         if (it->second.second) throw RuntimeError("Cannot modify const variable: " + name);
@@ -141,16 +154,18 @@ void Environment::assign(const std::string& name, ValuePtr value) {
                        suggest::did_you_mean(name, all_names()));
 }
 void Environment::erase(const std::string& name) {
+    if (aliases_.erase(name)) return;
     auto it = vars_.find(name);
     if (it != vars_.end()) { vars_.erase(it); return; }
     if (parent_) return parent_->erase(name);
     throw RuntimeError("Undefined variable: '" + name + "'" +
                        suggest::did_you_mean(name, all_names()));
 }
-void Environment::clear_all() { vars_.clear(); }
+void Environment::clear_all() { vars_.clear(); aliases_.clear(); }
 std::vector<std::string> Environment::locals() const {
     std::vector<std::string> r;
     for (auto& [k, v] : vars_) r.push_back(k);
+    for (auto& [k, v] : aliases_) r.push_back(k);
     return r;
 }
 std::vector<std::string> Environment::all_names() const {
@@ -159,6 +174,7 @@ std::vector<std::string> Environment::all_names() const {
     for (const Environment* e = this; e; e = e->parent_) chain.push_back(e);
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
         for (auto& [k, v] : (*it)->vars_) r.push_back(k);   // 祖先→自身，优先外层
+        for (auto& [k, v] : (*it)->aliases_) r.push_back(k);
     }
     return r;
 }
@@ -1113,7 +1129,37 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
         return {};
     }
     std::string tname = s->type ? s->type->base_name : "object";
-    for (auto& [name, init] : s->names) {
+    for (size_t idx = 0; idx < s->names.size(); ++idx) {
+        auto& name = s->names[idx].first;
+        auto& init = s->names[idx].second;
+        char sigil = idx < s->sigils.size() ? s->sigils[idx] : 0;
+        if (sigil == '~') {
+            // Reference alias: all reads/writes of `name` go to the target variable.
+            if (!init || init->kind != ExprKind::Identifier)
+                throw RuntimeError("reference variable '" + name + "' requires a variable initializer");
+            const std::string& target = static_cast<const IdentifierExpr*>(init.get())->name;
+            Environment* owner = current_env_->owner_of(target);
+            if (!owner) throw RuntimeError("Undefined variable: '" + target + "'");
+            current_env_->define_alias(name, owner, target);
+            continue;
+        }
+        if (sigil == '@') {
+            // Address variable: holds the address of another variable; use `~name` to access it.
+            if (!init) throw RuntimeError("address variable '" + name + "' requires an initializer");
+            ValuePtr adr;
+            if (init->kind == ExprKind::Identifier) {
+                const std::string& target = static_cast<const IdentifierExpr*>(init.get())->name;
+                Environment* owner = current_env_->owner_of(target);
+                if (!owner) throw RuntimeError("Undefined variable: '" + target + "'");
+                adr = Value::make_adr(target, owner);
+            } else {
+                adr = evaluate(init.get());
+                if (adr->type != ValueType::MemAdr)
+                    throw RuntimeError("address variable '" + name + "' requires a variable or memory address");
+            }
+            current_env_->define(name, adr, false);
+            continue;
+        }
         ValuePtr v;
         if (init) v = evaluate(init.get());
         else {
@@ -1248,10 +1294,23 @@ static std::string op_type_name(const ValuePtr& v) {
     return v->type_name();
 }
 
-// 重载表 key：一元 "op#T"，二元 "op#T#U"
+// Canonical operand type name for overload keys: `double` and `float` values are
+// indistinguishable at runtime, so both spellings share one overload slot.
+static std::string canon_op_type(const std::string& t) {
+    return t == "double" ? "float" : t;
+}
+
+// 重载表 key：形如 "op#form#T" / "op#form#T#U"
+//   form: 'p' 前缀 / 's' 后缀 / 'b' 二元 / 'x' 方括号
 static std::string op_key(const std::string& op, const std::string& lt,
-                          const std::string& rt, bool unary) {
-    return unary ? (op + "#" + lt) : (op + "#" + lt + "#" + rt);
+                          const std::string& rt, char form) {
+    std::string k = op;
+    k += '#';
+    k += form;
+    k += '#';
+    k += canon_op_type(lt);
+    if (form == 'b' || form == 'x') { k += '#'; k += canon_op_type(rt); }
+    return k;
 }
 
 ControlSignal Interpreter::exec_class(const ClassDeclStmt* s) {
@@ -1304,7 +1363,11 @@ ControlSignal Interpreter::exec_class(const ClassDeclStmt* s) {
 
 // ---- operator 重载：登记、查找与调用 ----
 ControlSignal Interpreter::exec_operator_decl(const OperatorDeclStmt* s) {
-    op_overloads_[op_key(s->op, s->left_type, s->right_type, s->unary)] = OpOverload{s, current_env_};
+    OpOverload ov;
+    ov.decl = s;
+    ov.env = current_env_;
+    ov.priority = s->priority;
+    op_overloads_[op_key(s->op, s->left_type, s->right_type, s->form)] = ov;
     return {};
 }
 
@@ -1392,14 +1455,17 @@ ValuePtr Interpreter::call_extern(const ExtDefStmt* ed, const CallExpr* e) {
 #endif
 }
 
-// 查重载：先精确匹配 (左类型, 右类型)，再沿左/右操作数的类父链回退
+// 查重载：先精确匹配 (左类型, 右类型)，再沿左/右操作数的类父链回退；
+// 同类候选中优先级数字最小的胜出（同优先级先声明者优先）。
 const Interpreter::OpOverload* Interpreter::find_operator(const std::string& op, const std::string& lt,
-                                                          const std::string& rt, bool unary) const {
-    auto probe = [&](const std::string& a, const std::string& b) -> const OpOverload* {
-        auto it = op_overloads_.find(op_key(op, a, b, unary));
-        return it == op_overloads_.end() ? nullptr : &it->second;
+                                                          const std::string& rt, char form) const {
+    const OpOverload* best = nullptr;
+    auto consider = [&](const std::string& a, const std::string& b) {
+        auto it = op_overloads_.find(op_key(op, a, b, form));
+        if (it == op_overloads_.end()) return;
+        if (!best || it->second.priority < best->priority) best = &it->second;
     };
-    if (auto* od = probe(lt, rt)) return od;
+    consider(lt, rt);
     auto chain_of = [&](const std::string& cls) {
         std::vector<std::string> out;
         auto it = classes_.find(cls);
@@ -1414,15 +1480,14 @@ const Interpreter::OpOverload* Interpreter::find_operator(const std::string& op,
         return out;
     };
     auto lc = chain_of(lt);
-    for (size_t i = 1; i < lc.size(); ++i)
-        if (auto* od = probe(lc[i], rt)) return od;
+    for (size_t i = 1; i < lc.size(); ++i) consider(lc[i], rt);
     auto rc = chain_of(rt);
-    for (size_t i = 1; i < rc.size(); ++i)
-        if (auto* od = probe(lt, rc[i])) return od;
-    return nullptr;
+    for (size_t i = 1; i < rc.size(); ++i) consider(lt, rc[i]);
+    return best;
 }
 
-ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l, const ValuePtr& r) {
+ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l, const ValuePtr& r,
+                                    Environment* lval_env, const std::string& lval_name) {
     const OperatorDeclStmt* od = ov.decl;
     if (!od) throw RuntimeError("operator body not available");
     // Run the body in the scope where it was declared (for operators imported
@@ -1430,8 +1495,13 @@ ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l, con
     Environment* saved = current_env_;
     Environment scope(ov.env ? ov.env : current_env_);
     current_env_ = &scope;
-    scope.define(od->left_name, l, false);
-    if (!od->unary && r) scope.define(od->right_name, r, false);
+    // A postfix operator mutates its operand in place, so bind the operand name
+    // as a reference alias to the caller's variable when one was supplied.
+    if (od->form == 's' && lval_env && !lval_name.empty())
+        scope.define_alias(od->left_name, lval_env, lval_name);
+    else
+        scope.define(od->left_name, l, false);
+    if ((od->form == 'b' || od->form == 'x') && r) scope.define(od->right_name, r, false);
     ControlSignal cs;
     try {
         for (auto& st : od->body->stmts) {
@@ -1450,25 +1520,18 @@ ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l, con
 void Interpreter::register_extra_module(const std::string& name, ValuePtr mod) {
     std_modules_[name] = std::move(mod);
 }
-ValuePtr Interpreter::load_user_module(const std::string& module) {
-    // 已加载 → 直接返回（防重复执行/防环）
-    if (auto it = user_modules_.find(module); it != user_modules_.end()) {
-        auto mid = std_modules_.find(module);
-        if (mid != std_modules_.end()) return mid->second;
-    }
-    std::string src, err, foundPath;
-    if (!pack::find_module_source(module, module_base_, src, err, &foundPath))
-        throw RuntimeError("Unknown module: '" + module + "' (" + err + ")");
 
+// Parse + run one module source text in a fresh sub-interpreter.
+// `keep` (package mode) or `single_holder` (single-module mode) owns it afterwards.
+ValuePtr Interpreter::build_module_from_source(const std::string& module, const std::string& src,
+                                               const std::string& module_dir,
+                                               std::vector<std::unique_ptr<Interpreter>>* keep,
+                                               std::unique_ptr<Interpreter>* single_holder) {
     auto sub = std::make_unique<Interpreter>();
     // Nested imports resolve relative to the module that declares them, so a
     // module pulled in by another module finds its own sibling modules.
-    if (!foundPath.empty()) {
-        size_t slash = foundPath.find_last_of("/\\");
-        sub->set_module_path(slash == std::string::npos ? "." : foundPath.substr(0, slash));
-    } else {
-        sub->set_module_path(module_base_);
-    }
+    sub->set_module_path(module_dir.empty() ? module_base_ : module_dir);
+
     // 解析并持久保命在 sub 中（否则函数 def 指针悬空）
     vortex::Lexer lexer(src);
     auto toks = lexer.tokenize();
@@ -1515,7 +1578,83 @@ ValuePtr Interpreter::load_user_module(const std::string& module) {
             rep[name] = v;
         }
     }
-    std_modules_[module] = mod;
+    if (keep) keep->push_back(std::move(sub));
+    else if (single_holder) *single_holder = std::move(sub);
+    return mod;
+}
+
+// `import pkg` where pkg.vtp contains several .vt files (a library package).
+// The package becomes a namespace module: pkg.<file>.<function>().
+ValuePtr Interpreter::try_load_package_module(const std::string& module) {
+    auto join = [](const std::string& dir, const std::string& f) {
+        if (dir.empty()) return f;
+        char c = dir.back();
+        return dir + ((c == '/' || c == '\\') ? "" : "/") + f;
+    };
+    std::vector<std::string> candidates;
+    candidates.push_back(join(module_base_, module + ".vtp"));
+    candidates.push_back(module + ".vtp");
+    candidates.push_back(join(join(module_base_, "vt_modules"), module + ".vtp"));
+    candidates.push_back(join("vt_modules", module + ".vtp"));
+
+    std::vector<pack::Entry> entries;
+    std::string err;
+    for (const auto& path : candidates) {
+        std::vector<unsigned char> probe;
+        if (!pack::read_file(path, probe, err)) continue;
+        if (!pack::read_entries(path, entries, err)) continue;
+        // A package holding `<module>.vt` is a plain single module: let
+        // load_user_module handle it through find_module_source.
+        bool plain = false;
+        for (auto& e : entries)
+            if (e.name == module + ".vt") plain = true;
+        if (plain) return nullptr;
+
+        auto mod = Value::make_module();
+        auto& rep = *mod->module_rep;
+        bool any = false;
+        for (auto& e : entries) {
+            const std::string& nm = e.name;
+            if (nm.size() < 3) continue;
+            if (nm.compare(nm.size() - 3, 3, ".vt") != 0) continue;
+            std::string base = nm.substr(0, nm.size() - 3);
+            size_t slash = base.find_last_of("/\\");
+            if (slash != std::string::npos) base = base.substr(slash + 1);
+            std::string src(e.data.begin(), e.data.end());
+            if (src.empty() || src.back() != '\n') src.push_back('\n');
+            rep[base] = build_module_from_source(module + "." + base, src, module_base_,
+                                                 &package_subs_, nullptr);
+            any = true;
+        }
+        if (!any) return nullptr;
+        std_modules_[module] = mod;
+        return mod;
+    }
+    return nullptr;
+}
+
+ValuePtr Interpreter::load_user_module(const std::string& module) {
+    // 已加载 → 直接返回（防重复执行/防环）
+    if (auto it = user_modules_.find(module); it != user_modules_.end()) {
+        auto mid = std_modules_.find(module);
+        if (mid != std_modules_.end()) return mid->second;
+    }
+    if (auto cached = std_modules_.find(module); cached != std_modules_.end())
+        return cached->second;
+    // Package namespace (`pkg.vtp` containing a.vt, b.vt, ...)
+    if (ValuePtr pkg = try_load_package_module(module)) return pkg;
+
+    std::string src, err, foundPath;
+    if (!pack::find_module_source(module, module_base_, src, err, &foundPath))
+        throw RuntimeError("Unknown module: '" + module + "' (" + err + ")");
+
+    std::string dir = module_base_;
+    if (!foundPath.empty()) {
+        size_t slash = foundPath.find_last_of("/\\");
+        dir = (slash == std::string::npos) ? "." : foundPath.substr(0, slash);
+    }
+    std::unique_ptr<Interpreter> sub;
+    auto mod = build_module_from_source(module, src, dir, nullptr, &sub);
     user_modules_[module] = std::move(sub);
     return mod;
 }
@@ -1691,9 +1830,18 @@ ValuePtr Interpreter::eval_unary(const UnaryOpExpr* e) {
         return value_bit_not(operand);
     }
     auto operand = evaluate(e->operand.get());
-    // 用户自定义一元运算符优先
-    if (auto* od = find_operator(op, op_type_name(operand), "", true))
-        return call_operator(*od, operand, nullptr);
+    // 用户自定义一元运算符优先（前缀 / 后缀分别查表）
+    char form = e->postfix ? 's' : 'p';
+    if (auto* od = find_operator(op, op_type_name(operand), "", form)) {
+        // Postfix bodies may mutate the operand: pass its storage when it is a variable.
+        Environment* lval_env = nullptr;
+        std::string lval_name;
+        if (e->postfix && e->operand->kind == ExprKind::Identifier) {
+            lval_name = static_cast<const IdentifierExpr*>(e->operand.get())->name;
+            lval_env = current_env_->owner_of(lval_name);
+        }
+        return call_operator(*od, operand, nullptr, lval_env, lval_name);
+    }
     if (op == "!") return value_not(operand);
     if (op == "-") return value_neg(operand);
     if (op == "+") return value_pos(operand);
@@ -1717,7 +1865,7 @@ ValuePtr Interpreter::eval_binary(const BinaryOpExpr* e) {
     auto l = evaluate(e->left.get());
     auto r = evaluate(e->right.get());
     // 用户自定义运算符优先：按 (运算符, 左类型, 右类型) 命中则调用其函数体
-    if (auto* od = find_operator(e->op, op_type_name(l), op_type_name(r), false))
+    if (auto* od = find_operator(e->op, op_type_name(l), op_type_name(r), 'b'))
         return call_operator(*od, l, r);
     if (e->op == "+") return value_add(l, r);
     if (e->op == "-") return value_sub(l, r);
@@ -2042,6 +2190,9 @@ ValuePtr Interpreter::eval_member(const MemberAccessExpr* e) {
 ValuePtr Interpreter::eval_subscript(const SubscriptExpr* e) {
     ValuePtr obj = evaluate(e->object.get());
     ValuePtr idx = evaluate(e->index.get());
+    // User-defined bracket operator `f[a]` takes precedence over built-in indexing.
+    if (auto* od = find_operator("[]", op_type_name(obj), op_type_name(idx), 'x'))
+        return call_operator(*od, obj, idx);
     if (obj->type == ValueType::List) {
         long long i = idx->type == ValueType::UInt ? (long long)idx->uint_val : idx->int_val;
         if (i < 0 || (size_t)i >= obj->list_rep->size())

@@ -99,5 +99,28 @@
       "$0"
     ],
     "description": "Declare an external C function"
+  },
+  "Operator overload": {
+    "prefix": "opover",
+    "body": [
+      "${1:int} operator(${2:1}) ${3:int} a ${4:+} ${5:int} b {",
+      "\treturn $0;",
+      "}"
+    ],
+    "description": "Binary operator overload with priority"
+  },
+  "Reference variable": {
+    "prefix": "refvar",
+    "body": [
+      "${1:int} ~${2:a} = ${3:b};"
+    ],
+    "description": "Bind a reference alias to another variable"
+  },
+  "Address variable": {
+    "prefix": "addrvar",
+    "body": [
+      "${1:int} @${2:p} = ${3:b};"
+    ],
+    "description": "Declare an address variable (dereference with ~name)"
   }
 }

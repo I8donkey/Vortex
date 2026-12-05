@@ -42,6 +42,8 @@ enum class TokenType {
     EqEq, NotEq, Less, Greater, LessEq, GreaterEq,
     Assign, PlusEq, MinusEq, StarEq, SlashEq, SlashSlashEq, PercentEq, StarStarEq,
     AmpEq, PipeEq, CaretEq, ShlEq, ShrEq,
+    // 自定义运算符符号（如 "++++"、"$"、"$$"）；text 保存完整符号
+    CustomOp,
 
     // 特殊
     EndOfFile, Error,

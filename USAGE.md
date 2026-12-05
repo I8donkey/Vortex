@@ -98,11 +98,30 @@ vtpm pack [-o out.vtp] <file.vt> [file2.vt ...]
 vtpm pack [-o out.vtp] <vmake-project-dir>
 vtpm list <pkg.vtp>
 vtpm extract <pkg.vtp> [-o dir]
+vtpm init [dir] [--name <name>]
+vtpm add <name-or-path> [--version <v>]
+vtpm install [dir]
 ```
 
-- `pack`: bundle one or more `.vt` files into a compressed `.vtp`.
-- `list`: list the entries in a package.
-- `extract`: decompress and restore files.
+- `pack`: bundle one or more `.vt` files into a compressed `.vtp`. A single `.vt` packed as `-o name.vtp` gets entry `name.vt`; several files keep their own names (a library package).
+- `list` / `extract`: list entries / restore files.
+- `init`: write a package manifest `vtpm.json` (`name`, `version`, `dependencies`).
+- `add`: record a dependency in `vtpm.json` (a local `.vtp`/`.vt` path is stored as-is, otherwise the version).
+- `install`: copy dependencies into `vt_modules/`, where `import` also looks.
+
+**Library packages and namespaces.** A `.vtp` built from several `.vt` files is directly importable as a namespace:
+
+```sh
+vtpm pack a.vt b.vt -o mylib.vtp
+```
+
+```vt
+import mylib;
+print(mylib.a.func());   # func from a.vt
+print(mylib.b.other());  # other from b.vt
+```
+
+Each entry name (minus `.vt`) becomes a submodule. If the archive contains `<pkg>.vt`, it is treated as a plain single module instead.
 
 A `.vtp` is a private binary container (`VTPD` header + entry table + LZMA2 payloads), read/written via `liblzma`.
 
@@ -293,10 +312,49 @@ node s = -r;                     # unary
 node u = p + 5;                  # mixed operands
 ```
 
-- Binary form: `<ret> operator <ltype> <lname> <op> <rtype> <rname> { ... }` — declares the operator for the pair `(ltype, rtype)`.
-- Unary form: `<ret> operator <op> <type> <name> { ... }` — prefix (`-`, `>`, `<`, … all usable).
+- Binary form: `<ret> operator(<priority>) <ltype> <lname> <op> <rtype> <rname> { ... }` — declares the operator for the pair `(ltype, rtype)`.
+- Unary prefix: `<ret> operator(<priority>) <op> <type> <name> { ... }` (`-`, `>`, `<`, … all usable).
+- Unary postfix: `<ret> operator(<priority>) <type> <name> <op> { ... }` — written after the operand; assignments to the operand inside the body write back to the caller's variable (the operand must be a variable).
+- Bracket form: `<ret> operator(<priority>) <ltype> <lname> [ <rtype> <rname> ] { ... }` — called as `x[i]`, taking precedence over built-in indexing.
+- `def operator(...)` declares no explicit return type (returns `None`).
+- **Priority** (`>=1`, optional, default 1): when several overloads match, the smallest number wins; ties go to the earlier declaration.
+- **Custom symbols**: an operator may be any run of operator characters (e.g. `++++`, `$`, `$$`) that does not collide with a built-in operator.
 - Dispatch is **static** on operand types; the left operand is tried first, then the right.
 - Declarations must be at **top level** — an `operator` inside a `class` body is an error.
+
+```vt
+def operator(1) int a ++++ { a += 5; }        # postfix: x++++ adds 5 to x
+int operator(5) $ int a { return a // 7; }    # prefix: $x
+int operator(1) float f [int a] { return (f - int(f)) * a; }   # bracket: x[3]
+
+int y = 0;
+y++++;                                        # y == 5
+print($100);                                  # 14
+print(2.5[4]);                                # 2
+```
+
+> Note: reference/address variables and postfix/bracket/custom-symbol operators are currently **interpreter-only**; `vtcc` reports a clear error.
+
+### 3.2.1 Reference and address variables
+
+```vt
+int b = 10;
+int ~a = b;      # reference alias: a and b share storage
+a += 1;
+print(b);        # 11
+b = 100;
+print(a);        # 100 (reads always follow b)
+
+int c = 5;
+int @p = c;      # address variable: p holds c's address
+~p += 1;         # dereference and write back
+print(c);        # 6
+print(~p);       # 6
+```
+
+- `~name` declares a reference alias; the initializer must be a variable. Reads, writes and compound assignments forward to the target.
+- `@name` declares an address variable; the initializer may be a variable name or an `@x` address; use `~name` to read/write.
+- Aliases chain (`int ~y = x; int ~z = y;` — writing `z` writes `x`).
 
 ### 3.3 Type inference (`auto`) & destructuring
 

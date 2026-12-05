@@ -1,0 +1,20 @@
+# test_refvar.vt - reference ('~') and address ('@') variable declarations (interpreter)
+int b = 10;
+int ~a = b;
+a += 1;
+print(b);
+
+b = 100;
+print(a);
+
+int c = 5;
+int @p = c;
+~p += 1;
+print(c);
+print(~p);
+
+int x = 1;
+int ~y = x;
+int ~z = y;
+z = 42;
+print(x);

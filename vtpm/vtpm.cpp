@@ -23,16 +23,21 @@
 #endif
 
 static void usage(const char* p) {
-    std::printf("Vortex Package Tool (LZMA2 压缩)\n");
+    std::printf("Vortex Package Manager (LZMA2 压缩)\n");
     std::printf("Usage:\n");
     std::printf("  %s pack [-o out.vtp] <file.vt> [file2.vt ...]\n", p);
     std::printf("  %s pack [-o out.vtp] <vmake-project-dir>\n", p);
     std::printf("  %s list <pkg.vtp>\n", p);
     std::printf("  %s extract <pkg.vtp> [-o dir]\n", p);
+    std::printf("  %s init [dir] [--name <name>]\n", p);
+    std::printf("  %s add <name-or-path> [--version <v>]\n", p);
+    std::printf("  %s install [dir]\n", p);
     std::printf("Options:\n");
     std::printf("  --project [dir]   also pack every file referenced by the vmake project\n");
     std::printf("                    (default: the current directory, when it has VmakeLists.txt)\n");
     std::printf("  --no-project      pack the listed files only, ignoring an enclosing vmake project\n");
+    std::printf("\nA package packed from several .vt files is a library: `import pkg;`\n");
+    std::printf("exposes each entry as a submodule (`pkg.a.func()`).\n");
 }
 
 // ==================== 依赖收集（Lib-O3） ====================
@@ -282,6 +287,106 @@ static bool collect_vmake_project(const std::string& root,
 }
 
 
+// ==================== 包清单（vtpm.json） ====================
+struct Manifest {
+    std::string name;
+    std::string version;
+    std::vector<std::pair<std::string, std::string> > deps;   // name -> path or version
+};
+
+static std::string basename_no_ext(const std::string& p) {
+    std::string b = basename_of(p);
+    size_t d = b.find_last_of('.');
+    return d == std::string::npos ? b : b.substr(0, d);
+}
+
+static std::string json_escape(const std::string& s) {
+    std::string r;
+    for (char c : s) {
+        if (c == '"' || c == '\\') r += '\\';
+        r += c;
+    }
+    return r;
+}
+
+static bool write_manifest(const std::string& dir, const Manifest& m) {
+    std::ostringstream oss;
+    oss << "{\n";
+    oss << "  \"name\": \"" << json_escape(m.name) << "\",\n";
+    oss << "  \"version\": \"" << json_escape(m.version) << "\",\n";
+    oss << "  \"type\": \"library\",\n";
+    oss << "  \"dependencies\": {\n";
+    for (size_t i = 0; i < m.deps.size(); ++i) {
+        oss << "    \"" << json_escape(m.deps[i].first) << "\": \"" << json_escape(m.deps[i].second) << "\"";
+        oss << (i + 1 < m.deps.size() ? ",\n" : "\n");
+    }
+    oss << "  }\n}\n";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::string path = join_path(dir, "vtpm.json");
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::string text = oss.str();
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+    return true;
+}
+
+static bool read_manifest(const std::string& dir, Manifest& m) {
+    std::vector<unsigned char> raw;
+    std::string err;
+    if (!vortex::pack::read_file(join_path(dir, "vtpm.json"), raw, err)) return false;
+    std::string s(raw.begin(), raw.end());
+    auto find_str = [&](const char* key) -> std::string {
+        std::string pat = std::string("\"") + key + "\"";
+        size_t p = s.find(pat);
+        if (p == std::string::npos) return "";
+        p = s.find(':', p + pat.size());
+        if (p == std::string::npos) return "";
+        size_t q1 = s.find('"', p);
+        if (q1 == std::string::npos) return "";
+        size_t q2 = s.find('"', q1 + 1);
+        if (q2 == std::string::npos) return "";
+        return s.substr(q1 + 1, q2 - q1 - 1);
+    };
+    m.name = find_str("name");
+    m.version = find_str("version");
+    size_t dp = s.find("\"dependencies\"");
+    if (dp != std::string::npos) {
+        size_t open = s.find('{', dp);
+        size_t close = s.find('}', open);
+        if (open != std::string::npos && close != std::string::npos && close > open) {
+            std::string body = s.substr(open + 1, close - open - 1);
+            size_t i = 0;
+            while (true) {
+                size_t k1 = body.find('"', i);
+                if (k1 == std::string::npos) break;
+                size_t k2 = body.find('"', k1 + 1);
+                if (k2 == std::string::npos) break;
+                size_t v1 = body.find('"', k2 + 1);
+                if (v1 == std::string::npos) break;
+                size_t v2 = body.find('"', v1 + 1);
+                if (v2 == std::string::npos) break;
+                m.deps.push_back(std::make_pair(body.substr(k1 + 1, k2 - k1 - 1),
+                                                body.substr(v1 + 1, v2 - v1 - 1)));
+                i = v2 + 1;
+            }
+        }
+    }
+    return true;
+}
+
+static bool copy_file(const std::string& from, const std::string& to) {
+    std::vector<unsigned char> data;
+    std::string err;
+    if (!vortex::pack::read_file(from, data, err)) return false;
+    FILE* f = std::fopen(to.c_str(), "wb");
+    if (!f) return false;
+    std::fwrite(data.data(), 1, data.size(), f);
+    std::fclose(f);
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) { usage(argv[0]); return 1; }
     std::string cmd = argv[1];
@@ -358,8 +463,15 @@ int main(int argc, char** argv) {
             std::printf("vmake project: %s (%zu file(s))\n", projectDir.c_str(), projectFiles.size());
         }
         // 2. 显式输入的文件本体（条目名取 basename）
-        for (auto& f : files)
-            if (!add_entry(f, basename_of(f))) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        // A single .vt input packed with -o <name>.vtp becomes entry <name>.vt so
+        // that `import <name>` finds it as a plain module; several inputs form a
+        // library package whose entries keep their own names.
+        bool singleModule = files.size() == 1 && projectDir.empty() &&
+                            lower_ext(files[0]) == ".vt" && lower_ext(out) == ".vtp";
+        for (auto& f : files) {
+            std::string entryName = singleModule ? basename_no_ext(out) + ".vt" : basename_of(f);
+            if (!add_entry(f, entryName)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        }
         for (size_t i = 0; i < projectFiles.size(); ++i)
             if (!add_entry(projectFiles[i].first, projectFiles[i].second)) {
                 std::fprintf(stderr, "error: %s\n", err.c_str()); return 1;
@@ -414,6 +526,90 @@ int main(int argc, char** argv) {
             }
         }
         return 0;
+    }
+
+    if (cmd == "init") {
+        std::string dir = ".";
+        std::string name;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--name" && i + 1 < argc) name = argv[++i];
+            else dir = a;
+        }
+        Manifest m;
+        bool exists = read_manifest(dir, m);
+        if (name.empty())
+            name = basename_of(std::filesystem::absolute(dir).string());
+        if (!exists || m.name.empty()) m.name = name;
+        if (m.version.empty()) m.version = "0.1.0";
+        if (!write_manifest(dir, m)) {
+            std::fprintf(stderr, "cannot write %s\n", join_path(dir, "vtpm.json").c_str());
+            return 1;
+        }
+        std::printf("%s %s\n", exists ? "updated" : "created", join_path(dir, "vtpm.json").c_str());
+        return 0;
+    }
+
+    if (cmd == "add") {
+        if (argc < 3) { usage(argv[0]); return 1; }
+        std::string target;
+        std::string version = "*";
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--version" && i + 1 < argc) version = argv[++i];
+            else target = a;
+        }
+        if (target.empty()) { usage(argv[0]); return 1; }
+        Manifest m;
+        read_manifest(".", m);
+        if (m.name.empty()) m.name = basename_of(std::filesystem::absolute(".").string());
+        if (m.version.empty()) m.version = "0.1.0";
+        std::string key, spec;
+        if (file_exists(target)) { key = basename_no_ext(target); spec = target; }
+        else { key = target; spec = version; }
+        bool replaced = false;
+        for (auto& d : m.deps)
+            if (d.first == key) { d.second = spec; replaced = true; }
+        if (!replaced) m.deps.push_back(std::make_pair(key, spec));
+        if (!write_manifest(".", m)) { std::fprintf(stderr, "cannot write vtpm.json\n"); return 1; }
+        std::printf("%s %s = %s\n", replaced ? "updated" : "added", key.c_str(), spec.c_str());
+        return 0;
+    }
+
+    if (cmd == "install") {
+        std::string dir = argc >= 3 ? argv[2] : ".";
+        Manifest m;
+        if (!read_manifest(dir, m)) {
+            std::fprintf(stderr, "no vtpm.json in %s\n", dir.c_str());
+            return 1;
+        }
+        std::string mods = join_path(dir, "vt_modules");
+        std::error_code ec;
+        std::filesystem::create_directories(mods, ec);
+        int missing = 0;
+        for (auto& d : m.deps) {
+            std::string src;
+            // A dependency spec is either a path to a .vtp or a bare version.
+            if (file_exists(d.second)) src = d.second;
+            else {
+                std::string local = join_path(dir, d.first + ".vtp");
+                if (file_exists(local)) src = local;
+            }
+            if (src.empty()) {
+                std::fprintf(stderr, "missing dependency: %s (%s)\n", d.first.c_str(), d.second.c_str());
+                ++missing;
+                continue;
+            }
+            std::string dst = join_path(mods, d.first + ".vtp");
+            if (!copy_file(src, dst)) {
+                std::fprintf(stderr, "cannot install %s -> %s\n", src.c_str(), dst.c_str());
+                ++missing;
+                continue;
+            }
+            std::printf("installed %s -> %s\n", d.first.c_str(), dst.c_str());
+        }
+        if (missing) std::fprintf(stderr, "%d dependence(s) not installed\n", missing);
+        return missing ? 1 : 0;
     }
 
     usage(argv[0]);

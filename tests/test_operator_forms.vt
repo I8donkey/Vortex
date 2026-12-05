@@ -1,0 +1,37 @@
+# test_operator_forms.vt - custom symbol / prefix / postfix / bracket operators
+int operator(5) $ int a {
+    return a // 7;
+}
+
+def operator(1) int a ++++ {
+    a += 5;
+}
+
+int operator(1) float f [int a] {
+    return (f - int(f)) * a;
+}
+
+int y = 0;
+y++++;
+y++++;
+print(y);
+print($100);
+print(2.5[4]);
+
+# priority: the same operator on a subclass overrides the parent declaration
+class Base { int v; def init(self, v) { self.v = v; } }
+class Derived(Base) { }
+int operator(9) Base a ++++ { a.v += 1; }
+int operator(1) Derived a ++++ { a.v += 100; }
+Derived d = Derived(0);
+d++++;
+print(d.v);
+
+# priority beats specificity: the smaller number is chosen even across the parent chain
+class B2 { int v; def init(self, v) { self.v = v; } }
+class D2(B2) { }
+int operator(1) B2 a ++++ { a.v += 1; }
+int operator(9) D2 a ++++ { a.v += 100; }
+D2 e = D2(0);
+e++++;
+print(e.v);
