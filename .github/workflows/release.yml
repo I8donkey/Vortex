@@ -244,13 +244,13 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ inputs.create_release && needs.build.result == 'success' }}
     permissions:
-      contents: write   # create release / list tags
-      models: read      # call GitHub Models inference API
+      contents: write
+      models: read
     steps:
       - name: Checkout (full history)
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # required: need full git history to compute the range
+          fetch-depth: 0
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -275,7 +275,6 @@ jobs:
         run: |
           set -euo pipefail
           CURRENT_TAG="${{ inputs.version }}"
-          # Get the most recent non-draft release tag (excluding the tag we're about to create)
           PREV_TAG=$(gh release list --limit 100 --exclude-drafts \
             --json tagName,createdAt \
             --jq "[.[] | select(.tagName != \"$CURRENT_TAG\")] | sort_by(.createdAt) | reverse | .[0].tagName // empty")
@@ -292,15 +291,13 @@ jobs:
             LOG="(no commits since previous release)"
           fi
 
-          # Limit size: truncate to 12000 chars to stay within model context
           LOG="${LOG:0:12000}"
 
-          {
-            echo "prev_tag=$PREV_TAG"
-            echo "commit_log<<__GH_AW_EOF__"
-            echo "$LOG"
-            echo "__GH_AW_EOF__"
-          } >> "$GITHUB_OUTPUT"
+          # 用 printf + 变量拼接代替 heredoc，避免 YAML 缩进冲突
+          printf 'prev_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
+          printf 'commit_log<<__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$LOG" >> "$GITHUB_OUTPUT"
+          printf '__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
 
           echo "=== commit log preview ==="
           echo "$LOG" | head -n 40
@@ -365,7 +362,7 @@ EOF
         with:
           tag_name: ${{ inputs.version }}
           name: Vortex ${{ inputs.version }}
-          draft: false              # publish immediately, no more draft
+          draft: false
           prerelease: false
-          body_path: release_notes.md   # use the AI-generated notes
+          body_path: release_notes.md
           files: dist/*.zip
