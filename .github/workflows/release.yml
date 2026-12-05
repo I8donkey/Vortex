@@ -293,7 +293,6 @@ jobs:
 
           LOG="${LOG:0:12000}"
 
-          # 用 printf + 变量拼接代替 heredoc，避免 YAML 缩进冲突
           printf 'prev_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
           printf 'commit_log<<__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
           printf '%s\n' "$LOG" >> "$GITHUB_OUTPUT"
@@ -313,31 +312,23 @@ jobs:
         run: |
           set -euo pipefail
 
-          PROMPT=$(cat <<EOF
-You are a release manager. Below is the list of commits in the project between the previous release (${PREV_TAG:-first release}) and ${VERSION}.
-Please produce a concise, professional, user-facing Release Notes document. Requirements:
-1. Use Markdown format;
-2. Group entries into "✨ Features (feat)", "🐛 Fixes (fix)", "⚡ Performance (perf)", "♻️ Refactor (refactor)", "📝 Docs (docs)", "🔧 Other" — omit any category with no entries;
-3. If there are any BREAKING CHANGEs, call them out in a prominent block at the top with migration guidance;
-4. Keep the wording concise — don't copy commit messages verbatim; merge similar items into one line;
-5. End with a short one-line thank-you note.
-
-Commit list:
-${COMMIT_LOG}
-EOF
-          )
+          {
+            printf '%s\n' "You are a release manager. Below is the list of commits in the project between the previous release (${PREV_TAG:-first release}) and ${VERSION}."
+            printf '%s\n' "Please produce a concise, professional, user-facing Release Notes document. Requirements:"
+            printf '%s\n' "1. Use Markdown format;"
+            printf '%s\n' "2. Group entries into '✨ Features (feat)', '🐛 Fixes (fix)', '⚡ Performance (perf)', '♻️ Refactor (refactor)', '📝 Docs (docs)', '🔧 Other' - omit any category with no entries;"
+            printf '%s\n' "3. If there are any BREAKING CHANGEs, call them out in a prominent block at the top with migration guidance;"
+            printf '%s\n' "4. Keep the wording concise - don't copy commit messages verbatim; merge similar items into one line;"
+            printf '%s\n' "5. End with a short one-line thank-you note."
+            printf '\n'
+            printf '%s\n' "Commit list:"
+            printf '%s\n' "${COMMIT_LOG}"
+          } > prompt.txt
 
           PAYLOAD=$(jq -n \
             --arg sys "You are a professional software release manager, skilled at writing release notes." \
-            --arg user "$PROMPT" \
-            '{
-              model: "openai/gpt-4o-mini",
-              messages: [
-                {role: "system", content: $sys},
-                {role: "user", content: $user}
-              ],
-              temperature: 0.4
-            }')
+            --rawfile user prompt.txt \
+            '{model: "openai/gpt-4o-mini", messages: [{role: "system", content: $sys}, {role: "user", content: $user}], temperature: 0.4}')
 
           RESP=$(curl -sS -X POST "https://models.github.ai/inference/chat/completions" \
             -H "Authorization: Bearer $GH_TOKEN" \
@@ -349,10 +340,10 @@ EOF
 
           if [ -z "$BODY" ]; then
             echo "::warning::AI generation failed, falling back to raw commit list. Response: $RESP"
-            BODY=$'## Changes ('"$VERSION"$')\n\n'"$COMMIT_LOG"
+            printf '## Changes (%s)\n\n%s\n' "$VERSION" "$COMMIT_LOG" > release_notes.md
+          else
+            printf '%s\n' "$BODY" > release_notes.md
           fi
-
-          printf '%s\n' "$BODY" > release_notes.md
 
           echo "## Generated release notes preview" >> "$GITHUB_STEP_SUMMARY"
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
