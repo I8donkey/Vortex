@@ -26,15 +26,18 @@ inline int edit_distance(const std::string& a, const std::string& b) {
         cur[0] = (int)i;
         for (size_t j = 1; j <= m; ++j) {
             int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
-            cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
+            cur[j] =
+                std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
         }
         std::swap(prev, cur);
     }
     return prev[m];
 }
 
-// 从候选里挑一个最相近的；若差距可接受则返回" ; did you mean 'x'?"，否则返回空串。
-inline std::string did_you_mean(const std::string& name, const std::vector<std::string>& candidates) {
+// 从候选里挑一个最相近的；若差距可接受则返回" ; did you mean
+// 'x'?"，否则返回空串。
+inline std::string did_you_mean(const std::string& name,
+                                const std::vector<std::string>& candidates) {
     if (name.empty()) return "";
     // 阈值：短名≤2，长名放宽到 max(2, len/3)
     const int thr = std::max(2, (int)name.size() / 3);
@@ -53,7 +56,7 @@ inline std::string did_you_mean(const std::string& name, const std::vector<std::
     return "; did you mean '" + best_cand + "'?";
 }
 
-} // namespace suggest
-} // namespace vortex
+}  // namespace suggest
+}  // namespace vortex
 
-#endif // VORTEX_SUGGEST_H
+#endif  // VORTEX_SUGGEST_H

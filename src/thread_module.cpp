@@ -2,14 +2,17 @@
 // thread_module.cpp — 多线程模块实现
 // ============================================================
 #include "thread_module.h"
-#include "interpreter.h"
+
 #include <chrono>
 #include <sstream>
 #include <stdexcept>
 
+#include "interpreter.h"
+
 namespace vortex {
 
-// 将资源句柄包装为 Opaque Value（namespace 级，避免功能 lambda 捕获局部变量导致悬空引用）
+// 将资源句柄包装为 Opaque Value（namespace 级，避免功能 lambda
+// 捕获局部变量导致悬空引用）
 template <class T>
 inline ValuePtr thread_wrap(const char* kind, T ptr) {
     auto res = std::make_shared<OpaqueResource>(kind, ptr);
@@ -22,23 +25,31 @@ inline ValuePtr thread_wrap(const char* kind, T ptr) {
 // 保证原子操作等仍并发，仅串行化解释器状态访问。
 static std::recursive_mutex g_interp_exec_mutex;
 
-void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modules) {
+void register_thread_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules) {
     auto mod = Value::make_module();
     auto& u = *mod->module_rep;
 
     // 注册函数的辅助
-    auto mk_fn = [](const std::string& mname, const std::string& name, size_t min_a, size_t max_a,
+    auto mk_fn = [](const std::string& mname, const std::string& name,
+                    size_t min_a, size_t max_a,
                     std::function<ValuePtr(const ValueVec&)> fn) {
         auto fv = std::make_shared<FunctionValue>();
-        fv->name = name; fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a || (max_a != (size_t)-1 && args.size() > max_a))
+        fv->name = name;
+        fv->is_builtin = true;
+        fv->builtin_fn = [mname, name, min_a, max_a, fn](
+                             const ValueVec& args, Environment&) -> ValuePtr {
+            if (args.size() < min_a ||
+                (max_a != (size_t)-1 && args.size() > max_a))
                 throw RuntimeError(mname + "." + name + " expects " +
-                    std::to_string(min_a) + "~" + std::to_string(max_a) + " args, got " +
-                    std::to_string(args.size()));
+                                   std::to_string(min_a) + "~" +
+                                   std::to_string(max_a) + " args, got " +
+                                   std::to_string(args.size()));
             return fn(args);
         };
-        auto v = Value::make_none(); v->type = ValueType::Function; v->fn_rep = fv;
+        auto v = Value::make_none();
+        v->type = ValueType::Function;
+        v->fn_rep = fv;
         return v;
     };
     auto add = [&](const std::string& n, size_t a0, size_t a1,
@@ -163,7 +174,9 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
         std::unique_lock<std::mutex> lk(ch->mtx);
         if (ch->closed) throw RuntimeError("thread.send: channel closed");
         if (ch->capacity > 0) {
-            ch->cv.wait(lk, [&]{ return ch->queue.size() < ch->capacity || ch->closed; });
+            ch->cv.wait(lk, [&] {
+                return ch->queue.size() < ch->capacity || ch->closed;
+            });
             if (ch->closed) throw RuntimeError("thread.send: channel closed");
         }
         ch->queue.push(a[1]);
@@ -176,8 +189,9 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
             throw RuntimeError("thread.recv: not a channel");
         auto ch = std::any_cast<ChannelPtr>(res->payload);
         std::unique_lock<std::mutex> lk(ch->mtx);
-        ch->cv.wait(lk, [&]{ return !ch->queue.empty() || ch->closed; });
-        if (ch->queue.empty()) throw RuntimeError("thread.recv: channel closed and empty");
+        ch->cv.wait(lk, [&] { return !ch->queue.empty() || ch->closed; });
+        if (ch->queue.empty())
+            throw RuntimeError("thread.recv: channel closed and empty");
         auto val = ch->queue.front();
         ch->queue.pop();
         ch->cv.notify_one();
@@ -227,20 +241,23 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
         auto res = a[0]->opaque_rep;
         if (!res || res->kind != "atomic")
             throw RuntimeError("thread.atomic_get: not an atomic");
-        return Value::make_int(std::any_cast<AtomicPtr>(res->payload)->value.load());
+        return Value::make_int(
+            std::any_cast<AtomicPtr>(res->payload)->value.load());
     });
     add("atomic_set", 2, 2, [&](const ValueVec& a) -> ValuePtr {
         auto res = a[0]->opaque_rep;
         if (!res || res->kind != "atomic")
             throw RuntimeError("thread.atomic_set: not an atomic");
-        std::any_cast<AtomicPtr>(res->payload)->value.store(value_to_int(a[1])->int_val);
+        std::any_cast<AtomicPtr>(res->payload)
+            ->value.store(value_to_int(a[1])->int_val);
         return Value::make_none();
     });
     add("atomic_add", 2, 2, [&](const ValueVec& a) -> ValuePtr {
         auto res = a[0]->opaque_rep;
         if (!res || res->kind != "atomic")
             throw RuntimeError("thread.atomic_add: not an atomic");
-        long old = std::any_cast<AtomicPtr>(res->payload)->value.fetch_add(value_to_int(a[1])->int_val);
+        long old = std::any_cast<AtomicPtr>(res->payload)
+                       ->value.fetch_add(value_to_int(a[1])->int_val);
         return Value::make_int(old);
     });
     add("atomic_cas", 3, 3, [&](const ValueVec& a) -> ValuePtr {
@@ -264,7 +281,9 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
                     std::function<void()> task;
                     {
                         std::unique_lock<std::mutex> lk(pool->mtx);
-                        pool->cv.wait(lk, [pool]{ return pool->stop.load() || !pool->tasks.empty(); });
+                        pool->cv.wait(lk, [pool] {
+                            return pool->stop.load() || !pool->tasks.empty();
+                        });
                         if (pool->stop.load() && pool->tasks.empty()) return;
                         task = std::move(pool->tasks.front());
                         pool->tasks.pop();
@@ -288,7 +307,8 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
         auto fn = a[1]->fn_rep;
         extern Interpreter* g_thread_active_interpreter;
         auto interp = g_thread_active_interpreter;
-        if (!interp) throw RuntimeError("thread.pool_submit: no interpreter bound");
+        if (!interp)
+            throw RuntimeError("thread.pool_submit: no interpreter bound");
         {
             std::lock_guard<std::mutex> lk(pool->mtx);
             pool->tasks.push([interp, fn]() {
@@ -302,7 +322,8 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
                     } else if (fn->def) {
                         interp->call_user_function(fn.get(), empty);
                     }
-                } catch (...) {}
+                } catch (...) {
+                }
             });
             pool->pending.fetch_add(1);
         }
@@ -314,7 +335,8 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
         if (!res || res->kind != "pool")
             throw RuntimeError("thread.pool_size: not a pool");
         auto pool = std::any_cast<ThreadPoolPtr>(res->payload);
-        return Value::make_int((long long)(pool->active.load() + pool->pending.load()));
+        return Value::make_int(
+            (long long)(pool->active.load() + pool->pending.load()));
     });
     add("pool_shutdown", 1, 1, [&](const ValueVec& a) -> ValuePtr {
         auto res = a[0]->opaque_rep;
@@ -338,4 +360,4 @@ void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modul
 // 解释器绑定
 Interpreter* g_thread_active_interpreter = nullptr;
 
-} // namespace vortex
+}  // namespace vortex

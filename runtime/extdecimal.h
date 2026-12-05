@@ -54,13 +54,14 @@
 #include <string>
 #include <vector>
 
-namespace vortex { namespace dec {
+namespace vortex {
+namespace dec {
 
 // Exact decimal: value = (neg ? -1 : +1) * coeff * 10^exp
 struct Decimal {
-    bool neg = false;              // sign flag (zero is always false)
-    std::vector<uint32_t> coeff;   // little-endian base-1e9 magnitude
-    long long exp = 0;             // decimal exponent
+    bool neg = false;             // sign flag (zero is always false)
+    std::vector<uint32_t> coeff;  // little-endian base-1e9 magnitude
+    long long exp = 0;            // decimal exponent
 };
 
 // Canonical plain decimal text (never exponent notation).  Zero -> "0".
@@ -97,7 +98,8 @@ Decimal div(const Decimal& a, const Decimal& b);
 Decimal rem(const Decimal& a, const Decimal& b);
 
 // Exact integer power, e >= 0.  e < 0 throws
-// std::runtime_error("extfloat power requires a non-negative integer exponent").
+// std::runtime_error("extfloat power requires a non-negative integer
+// exponent").
 Decimal pow_int(const Decimal& a, long long e);
 
 // Exact comparison: -1 / 0 / +1.
@@ -107,6 +109,7 @@ int cmp(const Decimal& a, const Decimal& b);
 Decimal neg(const Decimal& a);
 Decimal abs(const Decimal& a);
 
-}} // namespace vortex::dec
+}  // namespace dec
+}  // namespace vortex
 
-#endif // VORTEX_EXTDECIMAL_H
+#endif  // VORTEX_EXTDECIMAL_H

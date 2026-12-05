@@ -5,32 +5,42 @@
 // 目录判断与目录列举。解释器端直接返回原生 Value。
 // ============================================================
 #include "file_module.h"
-#include "value.h"
-#include "interpreter.h"
+
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <algorithm>
+
+#include "interpreter.h"
+#include "value.h"
 
 namespace vortex {
 namespace fs = std::filesystem;
 
-void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules) {
+void register_file_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules) {
     auto mod = Value::make_module();
     auto& u = *mod->module_rep;
 
-    auto mk_fn = [](const std::string& mname, const std::string& name, size_t min_a, size_t max_a,
+    auto mk_fn = [](const std::string& mname, const std::string& name,
+                    size_t min_a, size_t max_a,
                     std::function<ValuePtr(const ValueVec&)> fn) {
         auto fv = std::make_shared<FunctionValue>();
-        fv->name = name; fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a || (max_a != (size_t)-1 && args.size() > max_a))
+        fv->name = name;
+        fv->is_builtin = true;
+        fv->builtin_fn = [mname, name, min_a, max_a, fn](
+                             const ValueVec& args, Environment&) -> ValuePtr {
+            if (args.size() < min_a ||
+                (max_a != (size_t)-1 && args.size() > max_a))
                 throw RuntimeError(mname + "." + name + " expects " +
-                    std::to_string(min_a) + "~" + std::to_string(max_a) + " args, got " +
-                    std::to_string(args.size()));
+                                   std::to_string(min_a) + "~" +
+                                   std::to_string(max_a) + " args, got " +
+                                   std::to_string(args.size()));
             return fn(args);
         };
-        auto v = Value::make_none(); v->type = ValueType::Function; v->fn_rep = fv;
+        auto v = Value::make_none();
+        v->type = ValueType::Function;
+        v->fn_rep = fv;
         return v;
     };
 
@@ -43,7 +53,8 @@ void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules
         std::string p = a[0]->to_string();
         std::ifstream f(p, std::ios::binary);
         if (!f) throw RuntimeError("file.read: cannot open file");
-        std::ostringstream oss; oss << f.rdbuf();
+        std::ostringstream oss;
+        oss << f.rdbuf();
         return Value::make_str(oss.str());
     });
 
@@ -52,7 +63,8 @@ void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules
         std::string p = a[0]->to_string();
         std::ifstream f(p, std::ios::binary);
         if (!f) throw RuntimeError("file.readlines: cannot open file");
-        std::ostringstream oss; oss << f.rdbuf();
+        std::ostringstream oss;
+        oss << f.rdbuf();
         std::string content = oss.str();
         auto r = Value::make_list();
         size_t pos = 0;
@@ -63,7 +75,8 @@ void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules
                 break;
             }
             std::string line = content.substr(pos, nl - pos);
-            if (!line.empty() && line.back() == '\r') line.pop_back();  // 兼容 CRLF
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();  // 兼容 CRLF
             r->list_rep->push_back(Value::make_str(line));
             pos = nl + 1;
         }
@@ -131,7 +144,8 @@ void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules
         auto r = Value::make_list();
         std::error_code ec;
         std::vector<std::string> names;
-        for (fs::directory_iterator it(a[0]->to_string(), ec), end; it != end; it.increment(ec)) {
+        for (fs::directory_iterator it(a[0]->to_string(), ec), end; it != end;
+             it.increment(ec)) {
             if (ec) break;
             names.push_back(it->path().filename().string());
         }
@@ -143,4 +157,4 @@ void register_file_module(std::unordered_map<std::string, ValuePtr>& std_modules
     std_modules["file"] = mod;
 }
 
-} // namespace vortex
+}  // namespace vortex

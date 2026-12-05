@@ -20,8 +20,9 @@
 #ifndef VORTEX_GUI_MODULE_H
 #define VORTEX_GUI_MODULE_H
 
-#include "value.h"
 #include <memory>
+
+#include "value.h"
 
 // 全局前向声明：避免 vortex_core（非 Qt 库）依赖 Qt 头文件
 // 实际 Qt 类型细节仅在 gui_module.cpp 内部使用
@@ -35,11 +36,12 @@ struct GuiWidget {
     QWidget* widget = nullptr;
 };
 
-void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules);
+void register_gui_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules);
 
 // 设置 gui 回调所使用的活动解释器（由编辑器注入；解释器自身不链接 gui）
 void gui_set_active_interpreter(Interpreter* interp);
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_GUI_MODULE_H
+#endif  // VORTEX_GUI_MODULE_H

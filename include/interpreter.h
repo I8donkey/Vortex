@@ -1,14 +1,15 @@
 #ifndef VORTEX_INTERPRETER_H
 #define VORTEX_INTERPRETER_H
 
-#include "value.h"
-#include "ast.h"
-#include <string>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
-#include <memory>
-#include <functional>
+
+#include "ast.h"
+#include "value.h"
 
 namespace vortex {
 
@@ -17,18 +18,19 @@ enum class CtrlFlow { None, Break, Continue, Return };
 
 struct ControlSignal {
     CtrlFlow type = CtrlFlow::None;
-    ValuePtr value; // for return
+    ValuePtr value;  // for return
 };
 
 // 作用域：Environment 实现一个链
 class Environment {
-public:
+   public:
     explicit Environment(Environment* parent = nullptr) : parent_(parent) {}
 
     // 定义变量（在当前作用域）
     void define(const std::string& name, ValuePtr value, bool is_const = false);
     // 定义引用别名：对该名字的读写都转发到 target_env 里的 target 变量
-    void define_alias(const std::string& name, Environment* target_env, const std::string& target);
+    void define_alias(const std::string& name, Environment* target_env,
+                      const std::string& target);
     // 返回直接定义该名字的作用域（当前作用域或祖先），找不到返回 nullptr
     Environment* owner_of(const std::string& name);
     // 查找变量（向上递归）
@@ -48,15 +50,17 @@ public:
 
     Environment* parent() { return parent_; }
 
-private:
+   private:
     Environment* parent_ = nullptr;
-    std::unordered_map<std::string, std::pair<ValuePtr, bool>> vars_; // value, is_const
+    std::unordered_map<std::string, std::pair<ValuePtr, bool>>
+        vars_;  // value, is_const
     // 引用别名：name -> (定义目标的作用域, 目标变量名)
-    std::unordered_map<std::string, std::pair<Environment*, std::string>> aliases_;
+    std::unordered_map<std::string, std::pair<Environment*, std::string>>
+        aliases_;
 };
 
 class Interpreter {
-public:
+   public:
     Interpreter();
 
     // 运行整个程序
@@ -73,37 +77,45 @@ public:
     // 模块搜索根目录（默认 cwd）；main 入口可设为脚本所在目录
     void set_module_path(const std::string& dir) { module_base_ = dir; }
 
-    // 记录源码供运行时错误定位（path + 各行文本）；便于输出 file:line:col: error: 上下文
+    // 记录源码供运行时错误定位（path + 各行文本）；便于输出 file:line:col:
+    // error: 上下文
     void set_source_for_errors(const std::string& path, const std::string& src);
 
     // 注册额外模块（供编辑器等注入出厂标配之外的模块，如 gui）
     void register_extra_module(const std::string& name, ValuePtr mod);
 
     // 输出输出接口（以便重定向）
-    std::function<void(const std::string&)> print_output = [](const std::string& s) {
-        fputs(s.c_str(), stdout);
-    };
-    std::function<std::string(const std::string&)> read_input = [](const std::string& p) {
-        fputs(p.c_str(), stdout); fflush(stdout);
-        std::string line; std::getline(std::cin, line); return line;
-    };
+    std::function<void(const std::string&)> print_output =
+        [](const std::string& s) { fputs(s.c_str(), stdout); };
+    std::function<std::string(const std::string&)> read_input =
+        [](const std::string& p) {
+            fputs(p.c_str(), stdout);
+            fflush(stdout);
+            std::string line;
+            std::getline(std::cin, line);
+            return line;
+        };
 
     // 解析并执行字符串源
     void exec_source(const std::string& src);
 
     // 用户定义函数调用（供扩展模块在子线程/回调中调用用户函数）
     ValuePtr call_user_function(const FunctionValue* fn, const ValueVec& args);
-    ValuePtr call_user_function_with_env(const FunctionDefStmt* def, const ValueVec& args, Environment* parent_env);
+    ValuePtr call_user_function_with_env(const FunctionDefStmt* def,
+                                         const ValueVec& args,
+                                         Environment* parent_env);
 
-private:
+   private:
     Environment globals_;
     Environment* current_env_ = &globals_;
 
     // 运行时错误定位（gcc/clang 风格 file:line:col: error: 消息 + 源码上下文）
-    int cur_line_ = 0, cur_col_ = 0;      // 当前正在执行的语句位置
-    std::string err_path_;                 // 源码文件路径（显示用）
-    std::vector<std::string> err_lines_;   // 源码按行拆分（0 基，行号 = index+1）
-    // 组装 "path:line:col: error: msg\n  | <src line>\n  | <caret>"；无源码行时退回纯消息
+    int cur_line_ = 0, cur_col_ = 0;  // 当前正在执行的语句位置
+    std::string err_path_;            // 源码文件路径（显示用）
+    std::vector<std::string>
+        err_lines_;  // 源码按行拆分（0 基，行号 = index+1）
+    // 组装 "path:line:col: error: msg\n  | <src line>\n  |
+    // <caret>"；无源码行时退回纯消息
     std::string format_error(const std::string& msg) const;
 
     // 调用栈的命名参数（用于内置方法如 sort 的 cmp 关键字）
@@ -120,7 +132,7 @@ private:
     // interpreter per contained .vt module, so their globals/AST stay alive.
     std::vector<std::unique_ptr<Interpreter>> package_subs_;
 
-    std::string module_base_;   // import 用户模块的搜索根（脚本目录 > cwd）
+    std::string module_base_;  // import 用户模块的搜索根（脚本目录 > cwd）
 
     // 由本解释器持有并执行的 Program（供模块导入复用，保活函数 def 指针）
     std::shared_ptr<Program> held_prog_;
@@ -131,16 +143,19 @@ private:
 
     // 加载用户源码模块（import 未命中 std_modules_ 时）；失败抛 RuntimeError
     ValuePtr load_user_module(const std::string& module);
-    // `import pkg` where pkg.vtp holds several .vt files: returns a module whose
-    // members are those files, named after their basenames. Returns nullptr when
-    // the archive is a plain single-module package (handled by load_user_module).
+    // `import pkg` where pkg.vtp holds several .vt files: returns a module
+    // whose members are those files, named after their basenames. Returns
+    // nullptr when the archive is a plain single-module package (handled by
+    // load_user_module).
     ValuePtr try_load_package_module(const std::string& module);
-    // Parse + run one module source in a fresh sub-interpreter; returns its Module
-    // value and moves the sub-interpreter into `keep` (or user_modules_).
-    ValuePtr build_module_from_source(const std::string& module, const std::string& src,
-                                      const std::string& module_dir,
-                                      std::vector<std::unique_ptr<Interpreter>>* keep,
-                                      std::unique_ptr<Interpreter>* single_holder);
+    // Parse + run one module source in a fresh sub-interpreter; returns its
+    // Module value and moves the sub-interpreter into `keep` (or
+    // user_modules_).
+    ValuePtr build_module_from_source(
+        const std::string& module, const std::string& src,
+        const std::string& module_dir,
+        std::vector<std::unique_ptr<Interpreter>>* keep,
+        std::unique_ptr<Interpreter>* single_holder);
 
     // push/pop scope
     struct ScopeGuard {
@@ -190,12 +205,14 @@ private:
     std::unordered_map<std::string, ValuePtr> classes_;
     ControlSignal exec_operator_decl(const OperatorDeclStmt* s);
     // form: 'p' prefix / 's' postfix / 'b' infix / 'x' bracket (f[a])
-    const OpOverload* find_operator(const std::string& op, const std::string& lt,
+    const OpOverload* find_operator(const std::string& op,
+                                    const std::string& lt,
                                     const std::string& rt, char form) const;
     // When the left operand is a plain variable, its storage is passed via
     // lval_env/lval_name so a postfix operator body can mutate it in place.
-    ValuePtr call_operator(const OpOverload& ov, const ValuePtr& l, const ValuePtr& r,
-                           Environment* lval_env = nullptr, const std::string& lval_name = "");
+    ValuePtr call_operator(const OpOverload& ov, const ValuePtr& l,
+                           const ValuePtr& r, Environment* lval_env = nullptr,
+                           const std::string& lval_name = "");
     // ---- 外部 C 函数（Lib-O3）----
     // extdef 表：名字 -> 声明（顶层声明；run 前预扫描以支持先调用后声明）
     std::unordered_map<std::string, const ExtDefStmt*> extdefs_;
@@ -231,7 +248,8 @@ private:
     bool is_builtin(const std::string& name) const;
 
     // 容器方法调用
-    ValuePtr call_method(const ValuePtr& obj, const std::string& method, const ValueVec& args);
+    ValuePtr call_method(const ValuePtr& obj, const std::string& method,
+                         const ValueVec& args);
 
     // 初始化全局内置函数
     void init_builtins();
@@ -240,9 +258,10 @@ private:
 
     // 左值地址保存（@var）
     // 解释器辅助：赋值
-    void perform_assign(ValuePtr& target_ref, const std::string& op, ValuePtr rhs);
+    void perform_assign(ValuePtr& target_ref, const std::string& op,
+                        ValuePtr rhs);
 };
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_INTERPRETER_H
+#endif  // VORTEX_INTERPRETER_H

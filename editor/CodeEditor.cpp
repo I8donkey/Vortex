@@ -1,32 +1,41 @@
 #include "CodeEditor.h"
-#include "SyntaxHighlighter.h"
 
-#include <QPainter>
-#include <QTextBlock>
-#include <QTextDocument>
-#include <QKeyEvent>
+#include <QAbstractItemView>
 #include <QFont>
 #include <QFontDatabase>
-#include <QVector>
-#include <QStringListModel>
-#include <QAbstractItemView>
+#include <QKeyEvent>
+#include <QPainter>
 #include <QScrollBar>
+#include <QStringListModel>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QVector>
 
-static bool isOpenBracket(QChar c)  { return c == '(' || c == '[' || c == '{'; }
+#include "SyntaxHighlighter.h"
+
+static bool isOpenBracket(QChar c) { return c == '(' || c == '[' || c == '{'; }
 static bool isCloseBracket(QChar c) { return c == ')' || c == ']' || c == '}'; }
-static QChar mateOf(QChar c)
-{
+static QChar mateOf(QChar c) {
     switch (c.unicode()) {
-    case '(': return ')'; case ')': return '(';
-    case '[': return ']'; case ']': return '[';
-    case '{': return '}'; case '}': return '{';
+        case '(':
+            return ')';
+        case ')':
+            return '(';
+        case '[':
+            return ']';
+        case ']':
+            return '[';
+        case '{':
+            return '}';
+        case '}':
+            return '{';
     }
     return QChar();
 }
 
 // 从锚点字符 b 出发，沿 forward 方向寻找匹配括号的位置；未找到返回 -1
-static int findMatchingBracket(QTextDocument *doc, int pos, QChar b, bool forward)
-{
+static int findMatchingBracket(QTextDocument* doc, int pos, QChar b,
+                               bool forward) {
     const QChar target = mateOf(b);
     int depth = 0;
     const int len = doc->characterCount();
@@ -44,9 +53,7 @@ static int findMatchingBracket(QTextDocument *doc, int pos, QChar b, bool forwar
     return -1;
 }
 
-CodeEditor::CodeEditor(QWidget *parent)
-    : QPlainTextEdit(parent)
-{
+CodeEditor::CodeEditor(QWidget* parent) : QPlainTextEdit(parent) {
     // 使用等宽字体
     const QFont fixedFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     setFont(fixedFont);
@@ -67,14 +74,14 @@ CodeEditor::CodeEditor(QWidget *parent)
     new SyntaxHighlighter(document());
 
     // 连接信号
-    connect(this, &QPlainTextEdit::blockCountChanged,
-            this, &CodeEditor::updateLineNumberAreaWidth);
-    connect(this, &QPlainTextEdit::updateRequest,
-            this, &CodeEditor::updateLineNumberArea);
-    connect(this, &QPlainTextEdit::cursorPositionChanged,
-            this, &CodeEditor::highlightCurrentLine);
-    connect(document(), &QTextDocument::modificationChanged,
-            this, &CodeEditor::tabTitleNeedsRefresh);
+    connect(this, &QPlainTextEdit::blockCountChanged, this,
+            &CodeEditor::updateLineNumberAreaWidth);
+    connect(this, &QPlainTextEdit::updateRequest, this,
+            &CodeEditor::updateLineNumberArea);
+    connect(this, &QPlainTextEdit::cursorPositionChanged, this,
+            &CodeEditor::highlightCurrentLine);
+    connect(document(), &QTextDocument::modificationChanged, this,
+            &CodeEditor::tabTitleNeedsRefresh);
 
     // 初始化
     updateLineNumberAreaWidth(0);
@@ -82,58 +89,163 @@ CodeEditor::CodeEditor(QWidget *parent)
 
     // 内置关键词/标识符自动补全（仿 IDLE）
     static const char* words[] = {
-        "import", "from", "as", "def", "fn", "func", "return", "if", "elif", "else",
-        "while", "for", "in", "break", "continue", "class", "var", "int", "float",
-        "bool", "str", "string", "char", "object", "list", "dict", "set", "tuple",
-        "try", "except", "catch", "finally", "throw", "new", "true", "false",
-        "None", "and", "or", "not", "const", "let", "print", "println", "len",
-        "range", "input", "sum", "prod", "int()", "float()", "str()", "bool()",
+        "import",
+        "from",
+        "as",
+        "def",
+        "fn",
+        "func",
+        "return",
+        "if",
+        "elif",
+        "else",
+        "while",
+        "for",
+        "in",
+        "break",
+        "continue",
+        "class",
+        "var",
+        "int",
+        "float",
+        "bool",
+        "str",
+        "string",
+        "char",
+        "object",
+        "list",
+        "dict",
+        "set",
+        "tuple",
+        "try",
+        "except",
+        "catch",
+        "finally",
+        "throw",
+        "new",
+        "true",
+        "false",
+        "None",
+        "and",
+        "or",
+        "not",
+        "const",
+        "let",
+        "print",
+        "println",
+        "len",
+        "range",
+        "input",
+        "sum",
+        "prod",
+        "int()",
+        "float()",
+        "str()",
+        "bool()",
         // 模块成员
-        "text.upper", "text.lower", "text.strip", "text.lstrip", "text.rstrip",
-        "text.replace", "text.split", "text.find", "text.count", "text.repeat",
-        "text.join", "text.format", "text.len", "text.slice", "text.startswith",
-        "text.endswith", "text.contains",
-        "math.sqrt", "math.pow", "math.abs", "math.floor", "math.ceil", "math.round",
-        "math.log", "math.exp", "math.sin", "math.cos", "math.tan", "math.pi",
-        "math.min", "math.max", "math.isclose", "math.isfinite", "math.factorial",
-        "os.getenv", "os.setenv", "os.cwd", "os.chdir", "os.pid", "os.platform",
-        "os.path_join", "os.basename", "os.dirname", "os.argc", "os.arg",
-        "file.read", "file.write", "file.append", "file.exists", "file.remove",
-        "file.rename", "file.size", "file.isdir", "file.isfile", "file.mkdir",
+        "text.upper",
+        "text.lower",
+        "text.strip",
+        "text.lstrip",
+        "text.rstrip",
+        "text.replace",
+        "text.split",
+        "text.find",
+        "text.count",
+        "text.repeat",
+        "text.join",
+        "text.format",
+        "text.len",
+        "text.slice",
+        "text.startswith",
+        "text.endswith",
+        "text.contains",
+        "math.sqrt",
+        "math.pow",
+        "math.abs",
+        "math.floor",
+        "math.ceil",
+        "math.round",
+        "math.log",
+        "math.exp",
+        "math.sin",
+        "math.cos",
+        "math.tan",
+        "math.pi",
+        "math.min",
+        "math.max",
+        "math.isclose",
+        "math.isfinite",
+        "math.factorial",
+        "os.getenv",
+        "os.setenv",
+        "os.cwd",
+        "os.chdir",
+        "os.pid",
+        "os.platform",
+        "os.path_join",
+        "os.basename",
+        "os.dirname",
+        "os.argc",
+        "os.arg",
+        "file.read",
+        "file.write",
+        "file.append",
+        "file.exists",
+        "file.remove",
+        "file.rename",
+        "file.size",
+        "file.isdir",
+        "file.isfile",
+        "file.mkdir",
         "file.listdir",
-        "regex.match", "regex.search", "regex.find", "regex.replace", "regex.count",
-        "regex.escape", "regex.valid",
-        "random.seed", "random.random", "random.randint", "random.uniform",
-        "time.time", "time.sleep", "datetime.now", "json.parse",
-        "base64.encode", "base64.decode", "hash.md5", "hash.sha1", "hash.sha256",
+        "regex.match",
+        "regex.search",
+        "regex.find",
+        "regex.replace",
+        "regex.count",
+        "regex.escape",
+        "regex.valid",
+        "random.seed",
+        "random.random",
+        "random.randint",
+        "random.uniform",
+        "time.time",
+        "time.sleep",
+        "datetime.now",
+        "json.parse",
+        "base64.encode",
+        "base64.decode",
+        "hash.md5",
+        "hash.sha1",
+        "hash.sha256",
     };
     QStringList modelWords;
     for (const char* w : words) modelWords << QString::fromLatin1(w);
     setCompleter(new QCompleter(modelWords, this));
 }
 
-int CodeEditor::lineNumberAreaWidth()
-{
+int CodeEditor::lineNumberAreaWidth() {
     int digits = 1;
     int max = qMax(1, blockCount());
     while (max >= 10) {
         max /= 10;
         ++digits;
     }
-    const int space = foldingGutterWidth() + 8 + digits * fontMetrics().horizontalAdvance(QLatin1Char('9'));
+    const int space =
+        foldingGutterWidth() + 8 +
+        digits * fontMetrics().horizontalAdvance(QLatin1Char('9'));
     return space;
 }
 
 // ==================== 缩进代码折叠 ====================
-int CodeEditor::indentWidthOf(const QString &text) const
-{
+int CodeEditor::indentWidthOf(const QString& text) const {
     int i = 0;
     while (i < text.size() && text[i] == QLatin1Char(' ')) ++i;
     return i;
 }
 
-bool CodeEditor::isFoldHeader(const QTextBlock &block) const
-{
+bool CodeEditor::isFoldHeader(const QTextBlock& block) const {
     if (!block.isValid()) return false;
     const int indent = indentWidthOf(block.text());
     QTextBlock b = block.next();
@@ -147,8 +259,7 @@ bool CodeEditor::isFoldHeader(const QTextBlock &block) const
     return false;
 }
 
-int CodeEditor::foldEndLine(int headerLine) const
-{
+int CodeEditor::foldEndLine(int headerLine) const {
     QTextBlock hb = document()->findBlockByNumber(headerLine);
     if (!hb.isValid()) return headerLine;
     const int indent = indentWidthOf(hb.text());
@@ -165,13 +276,11 @@ int CodeEditor::foldEndLine(int headerLine) const
     return last;
 }
 
-bool CodeEditor::isBlockFolded(const QTextBlock &block) const
-{
+bool CodeEditor::isBlockFolded(const QTextBlock& block) const {
     return block.isValid() && folded_.contains(block.blockNumber());
 }
 
-void CodeEditor::setBlockFolded(const QTextBlock &block, bool folded)
-{
+void CodeEditor::setBlockFolded(const QTextBlock& block, bool folded) {
     if (!block.isValid()) return;
     const int line = block.blockNumber();
     if (folded)
@@ -181,11 +290,11 @@ void CodeEditor::setBlockFolded(const QTextBlock &block, bool folded)
     applyFolding();
 }
 
-bool CodeEditor::toggleFoldAtY(int y)
-{
+bool CodeEditor::toggleFoldAtY(int y) {
     // 由 lineNumberArea 相对坐标 y 反算可见块，命中可折叠头即切换折叠
     QTextBlock block = firstVisibleBlock();
-    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int top =
+        qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     while (block.isValid()) {
         const int bottom = top + qRound(blockBoundingRect(block).height());
         if (y >= top && y < bottom) {
@@ -201,9 +310,8 @@ bool CodeEditor::toggleFoldAtY(int y)
     return false;
 }
 
-void CodeEditor::applyFolding()
-{
-    QTextDocument *doc = document();
+void CodeEditor::applyFolding() {
+    QTextDocument* doc = document();
     const int n = doc->blockCount();
     QVector<bool> hidden(n, false);
     QList<int> lines = folded_.values();
@@ -224,40 +332,34 @@ void CodeEditor::applyFolding()
     update();
 }
 
-bool CodeEditor::isModifiedUntitled() const
-{
+bool CodeEditor::isModifiedUntitled() const {
     // 未命名 + 未保存的修改 = 需要提示保存
     return filePath_.isEmpty() && document()->isModified();
 }
 
-void CodeEditor::updateLineNumberAreaWidth(int /* newBlockCount */)
-{
+void CodeEditor::updateLineNumberAreaWidth(int /* newBlockCount */) {
     setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
 }
 
-void CodeEditor::updateLineNumberArea(const QRect &rect, int dy)
-{
+void CodeEditor::updateLineNumberArea(const QRect& rect, int dy) {
     if (dy)
         lineNumberArea_->scroll(0, dy);
     else
-        lineNumberArea_->update(0, rect.y(), lineNumberArea_->width(), rect.height());
+        lineNumberArea_->update(0, rect.y(), lineNumberArea_->width(),
+                                rect.height());
 
-    if (rect.contains(viewport()->rect()))
-        updateLineNumberAreaWidth(0);
+    if (rect.contains(viewport()->rect())) updateLineNumberAreaWidth(0);
 }
 
-void CodeEditor::resizeEvent(QResizeEvent *e)
-{
+void CodeEditor::resizeEvent(QResizeEvent* e) {
     QPlainTextEdit::resizeEvent(e);
 
     const QRect cr = contentsRect();
     lineNumberArea_->setGeometry(
-        QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height())
-    );
+        QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
 }
 
-void CodeEditor::highlightCurrentLine()
-{
+void CodeEditor::highlightCurrentLine() {
     QList<QTextEdit::ExtraSelection> extraSelections;
 
     if (!isReadOnly()) {
@@ -266,9 +368,9 @@ void CodeEditor::highlightCurrentLine()
         const QColor lineColor = QColor(245, 245, 230);   // 浅黄色当前行
         const QColor lineColorDark = QColor(40, 40, 55);  // 深色兜底
 
-        selection.format.setBackground(palette().color(QPalette::Base).lightness() > 128
-                                       ? lineColor
-                                       : lineColorDark);
+        selection.format.setBackground(
+            palette().color(QPalette::Base).lightness() > 128 ? lineColor
+                                                              : lineColorDark);
         selection.format.setProperty(QTextFormat::FullWidthSelection, true);
         selection.cursor = textCursor();
         selection.cursor.clearSelection();
@@ -277,7 +379,7 @@ void CodeEditor::highlightCurrentLine()
 
     // 括号匹配：光标紧邻的括号及其配对括号高亮
     const QTextCursor cur = textCursor();
-    QTextDocument *doc = document();
+    QTextDocument* doc = document();
     const int pos = cur.position();
     QChar chAt = doc->characterAt(pos);
     QChar chBefore = doc->characterAt(pos - 1);
@@ -289,9 +391,11 @@ void CodeEditor::highlightCurrentLine()
 
     if (!anchor.isNull()) {
         const bool forward = isOpenBracket(anchor);
-        const int matchPos = findMatchingBracket(doc, pos - (anchor == chBefore ? 1 : 0), anchor, forward);
+        const int matchPos = findMatchingBracket(
+            doc, pos - (anchor == chBefore ? 1 : 0), anchor, forward);
         if (matchPos >= 0) {
-            const bool dark = palette().color(QPalette::Base).lightness() <= 128;
+            const bool dark =
+                palette().color(QPalette::Base).lightness() <= 128;
             const QColor fg = dark ? QColor(255, 220, 100) : QColor(0, 90, 220);
             const QColor bg = dark ? QColor(90, 70, 0) : QColor(255, 235, 130);
 
@@ -319,15 +423,15 @@ void CodeEditor::highlightCurrentLine()
     setExtraSelections(extraSelections);
 }
 
-void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
-{
+void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent* event) {
     QPainter painter(lineNumberArea_);
     // 背景
     painter.fillRect(event->rect(), QColor(235, 235, 235));
 
     QTextBlock block = firstVisibleBlock();
     int blockNumber = block.blockNumber();
-    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    int top =
+        qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     int bottom = top + qRound(blockBoundingRect(block).height());
 
     const int gutter = foldingGutterWidth();
@@ -337,7 +441,8 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
         if (block.isVisible() && bottom >= event->rect().top()) {
             const QString number = QString::number(blockNumber + 1);
             painter.setPen(Qt::darkGray);
-            painter.drawText(foldingGutterWidth() + 2, top, lineNumberArea_->width() - 4,
+            painter.drawText(foldingGutterWidth() + 2, top,
+                             lineNumberArea_->width() - 4,
                              fontMetrics().height(), Qt::AlignRight, number);
 
             // 折叠标记：可折叠头绘制 [+]/[-] 小方块
@@ -354,7 +459,8 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
                 }
                 painter.drawRect(mr);
                 // 横杠恒定显示；折叠时额外显示竖杠（[-] 与 [+]）
-                const QColor fg = dark ? QColor(230, 230, 230) : QColor(90, 90, 90);
+                const QColor fg =
+                    dark ? QColor(230, 230, 230) : QColor(90, 90, 90);
                 painter.setPen(fg);
                 const int cx = mr.center().x();
                 const int cy = mr.center().y();
@@ -372,31 +478,30 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 }
 
 // ==================== 自动补全（仿 IDLE） ====================
-void CodeEditor::setCompleter(QCompleter *c)
-{
+void CodeEditor::setCompleter(QCompleter* c) {
     if (completer_) {
         completer_->disconnect(this);
         delete completer_;
     }
     completer_ = c;
-    if (!completer_)
-        return;
+    if (!completer_) return;
     completer_->setWidget(this);
     completer_->setCompletionMode(QCompleter::PopupCompletion);
     completer_->setCaseSensitivity(Qt::CaseInsensitive);
     completer_->setWrapAround(false);
-    QObject::connect(completer_, QOverload<const QString &>::of(&QCompleter::activated),
+    QObject::connect(completer_,
+                     QOverload<const QString&>::of(&QCompleter::activated),
                      this, &CodeEditor::insertCompletion);
 }
 
-QString CodeEditor::completionPrefixFrom(const QTextCursor &cur) const
-{
-    QTextDocument *doc = document();
+QString CodeEditor::completionPrefixFrom(const QTextCursor& cur) const {
+    QTextDocument* doc = document();
     int pos = cur.position();
     int start = pos;
     while (start > 0) {
         const QChar c = doc->characterAt(start - 1);
-        if (c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('.'))
+        if (c.isLetterOrNumber() || c == QLatin1Char('_') ||
+            c == QLatin1Char('.'))
             --start;
         else
             break;
@@ -407,10 +512,10 @@ QString CodeEditor::completionPrefixFrom(const QTextCursor &cur) const
     return tc.selectedText();
 }
 
-void CodeEditor::insertCompletion(const QString &completion)
-{
+void CodeEditor::insertCompletion(const QString& completion) {
     QTextCursor tc = textCursor();
-    const int extra = completion.length() - completer_->completionPrefix().length();
+    const int extra =
+        completion.length() - completer_->completionPrefix().length();
     tc.movePosition(QTextCursor::Left);
     tc.movePosition(QTextCursor::EndOfWord);
     tc.insertText(completion.right(extra));
@@ -420,20 +525,19 @@ void CodeEditor::insertCompletion(const QString &completion)
 // 回车自动缩进（仿 IDLE 智能缩进）：
 //  - 新行继承当前行的前置空格
 //  - 若光标前的内容以 ':' 结尾（非注释行），新行再缩进一级
-void CodeEditor::keyPressEvent(QKeyEvent *event)
-{
+void CodeEditor::keyPressEvent(QKeyEvent* event) {
     // 补全弹窗打开时，把 Enter/Return/Escape 交给补全器处理
     if (completer_ && completer_->popup()->isVisible()) {
         switch (event->key()) {
-        case Qt::Key_Enter:
-        case Qt::Key_Return:
-        case Qt::Key_Escape:
-        case Qt::Key_Tab:
-        case Qt::Key_Backtab:
-            event->ignore();
-            return;
-        default:
-            break;
+            case Qt::Key_Enter:
+            case Qt::Key_Return:
+            case Qt::Key_Escape:
+            case Qt::Key_Tab:
+            case Qt::Key_Backtab:
+                event->ignore();
+                return;
+            default:
+                break;
         }
     }
     // 括号自动补全：输入 ( [ { 时插入成对括号并把光标放到中间
@@ -446,29 +550,38 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         const int selEnd = cur.selectionEnd();
         const QTextBlock first = document()->findBlock(selStart);
         QTextBlock last = document()->findBlock(selEnd);
-        if (selEnd > selStart && cur.position() != selStart
-            && document()->characterAt(selEnd - 1) == QLatin1Char('\n'))
+        if (selEnd > selStart && cur.position() != selStart &&
+            document()->characterAt(selEnd - 1) == QLatin1Char('\n'))
             last = last.previous();  // 选中整行时不含末尾所在空行
         const int lastNum = last.blockNumber();
         bool allCommented = true;
-        for (QTextBlock b = first; b.isValid() && b.blockNumber() <= lastNum; b = b.next()) {
+        for (QTextBlock b = first; b.isValid() && b.blockNumber() <= lastNum;
+             b = b.next()) {
             const QString lt = b.text();
             int i = 0;
             while (i < lt.size() && lt[i] == QLatin1Char(' ')) ++i;
-            if (i >= lt.size() || lt[i] != QLatin1Char('#')) { allCommented = false; break; }
+            if (i >= lt.size() || lt[i] != QLatin1Char('#')) {
+                allCommented = false;
+                break;
+            }
         }
         cur.beginEditBlock();
         QTextCursor tc(document());
         tc.beginEditBlock();
-        for (QTextBlock b = first; b.isValid() && b.blockNumber() <= lastNum; b = b.next()) {
+        for (QTextBlock b = first; b.isValid() && b.blockNumber() <= lastNum;
+             b = b.next()) {
             const QString lt = b.text();
             tc.setPosition(b.position());
             if (allCommented) {
                 tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1);
-                if (tc.selectedText() == QLatin1String("#")) tc.removeSelectedText();
+                if (tc.selectedText() == QLatin1String("#"))
+                    tc.removeSelectedText();
                 else if (tc.selectedText() == QLatin1String("# ") ||
-                         (tc.selectedText().size() == 2 && tc.selectedText() == QLatin1String("#\t"))) {
-                    tc.setPosition(b.position()); tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 2);
+                         (tc.selectedText().size() == 2 &&
+                          tc.selectedText() == QLatin1String("#\t"))) {
+                    tc.setPosition(b.position());
+                    tc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor,
+                                    2);
                     tc.removeSelectedText();
                 }
             } else {
@@ -491,7 +604,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         QTextBlock b = first;
         const int lastNum = last.blockNumber();
         block += first.text() + QLatin1Char('\n');
-        for (b = first.next(); b.isValid() && b.blockNumber() <= lastNum; b = b.next())
+        for (b = first.next(); b.isValid() && b.blockNumber() <= lastNum;
+             b = b.next())
             block += b.text() + QLatin1Char('\n');
         QTextCursor ins(document());
         ins.setPosition(last.position() + last.length());
@@ -501,10 +615,12 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
     }
 
     const QString t = event->text();
-    if (t == QStringLiteral("(") || t == QStringLiteral("[") || t == QStringLiteral("{")) {
+    if (t == QStringLiteral("(") || t == QStringLiteral("[") ||
+        t == QStringLiteral("{")) {
         QChar open = t.at(0);
-        QChar close = (open == QLatin1Char('(')) ? QLatin1Char(')')
-                    : (open == QLatin1Char('[')) ? QLatin1Char(']') : QLatin1Char('}');
+        QChar close = (open == QLatin1Char('('))   ? QLatin1Char(')')
+                      : (open == QLatin1Char('[')) ? QLatin1Char(']')
+                                                   : QLatin1Char('}');
         QTextCursor cur = textCursor();
         cur.removeSelectedText();
         cur.beginEditBlock();
@@ -517,7 +633,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         return;
     }
     // 跳过量：输入右括号而光标右侧正是同款右括号时，直接右移一格（不重复插入）
-    if (t == QStringLiteral(")") || t == QStringLiteral("]") || t == QStringLiteral("}")) {
+    if (t == QStringLiteral(")") || t == QStringLiteral("]") ||
+        t == QStringLiteral("}")) {
         QTextCursor cur = textCursor();
         if (document()->characterAt(cur.position()) == t.at(0)) {
             cur.movePosition(QTextCursor::Right);
@@ -532,7 +649,7 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         QTextCursor cur = textCursor();
         if (!cur.hasSelection() && !cur.atBlockStart()) {
             const QChar before = document()->characterAt(cur.position() - 1);
-            const QChar after  = document()->characterAt(cur.position());
+            const QChar after = document()->characterAt(cur.position());
             if (isOpenBracket(before) && mateOf(before) == after) {
                 cur.beginEditBlock();
                 cur.deletePreviousChar();
@@ -553,8 +670,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
 
         const QString beforeCursor = lineText.left(cur.positionInBlock());
         const QString trimmedBefore = beforeCursor.trimmed();
-        if ((trimmedBefore.endsWith(':') || trimmedBefore.endsWith('{'))
-            && !trimmedBefore.startsWith('#'))
+        if ((trimmedBefore.endsWith(':') || trimmedBefore.endsWith('{')) &&
+            !trimmedBefore.startsWith('#'))
             indent += "    ";
 
         cur.beginEditBlock();
@@ -572,7 +689,8 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         if (before.trimmed().isEmpty()) {
             const QString line = cur.block().text();
             int toRemove = 0;
-            while (toRemove < 4 && toRemove < line.size() && line[toRemove] == ' ')
+            while (toRemove < 4 && toRemove < line.size() &&
+                   line[toRemove] == ' ')
                 ++toRemove;
             if (toRemove > 0) {
                 const int blockPos = cur.block().position();
@@ -603,11 +721,13 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
             if (cur.atBlockStart() || cur.columnNumber() <= 4) {
                 const QString line = cur.block().text();
                 int toRemove = 0;
-                while (toRemove < 4 && toRemove < line.size() && line[toRemove] == ' ')
+                while (toRemove < 4 && toRemove < line.size() &&
+                       line[toRemove] == ' ')
                     ++toRemove;
                 if (toRemove > 0) {
                     cur.setPosition(cur.block().position());
-                    cur.setPosition(cur.block().position() + toRemove, QTextCursor::KeepAnchor);
+                    cur.setPosition(cur.block().position() + toRemove,
+                                    QTextCursor::KeepAnchor);
                     cur.removeSelectedText();
                 }
                 event->accept();
@@ -624,10 +744,14 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         if (prefix.isEmpty() || prefix != completer_->completionPrefix()) {
             completer_->setCompletionPrefix(prefix);
             if (prefix.length() >= 1 && completer_->completionCount() > 0) {
-                completer_->popup()->setCurrentIndex(completer_->completionModel()->index(0, 0));
+                completer_->popup()->setCurrentIndex(
+                    completer_->completionModel()->index(0, 0));
                 QRect cr = cursorRect();
-                cr.setWidth(completer_->popup()->sizeHintForColumn(0)
-                            + completer_->popup()->verticalScrollBar()->sizeHint().width());
+                cr.setWidth(completer_->popup()->sizeHintForColumn(0) +
+                            completer_->popup()
+                                ->verticalScrollBar()
+                                ->sizeHint()
+                                .width());
                 completer_->complete(cr);
             } else {
                 completer_->popup()->hide();

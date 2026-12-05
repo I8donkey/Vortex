@@ -2,8 +2,8 @@
 // log_module.h — 日志模块（参考 Python logging）
 //
 // API（import log）：
-//   log.debug(msg) / log.info(msg) / log.warn(msg) / log.error(msg) / log.fatal(msg)
-//   log.level("DEBUG")              — 设置全局日志级别
+//   log.debug(msg) / log.info(msg) / log.warn(msg) / log.error(msg) /
+//   log.fatal(msg) log.level("DEBUG")              — 设置全局日志级别
 //   log.format(fmt)                — 设置格式字符串
 //       可用占位符: %(time) %(level) %(name) %(message)
 //   log.file(path)                 — 添加文件输出目标
@@ -15,16 +15,17 @@
 #ifndef VORTEX_LOG_MODULE_H
 #define VORTEX_LOG_MODULE_H
 
-#include "value.h"
-#include <string>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <string>
+
+#include "value.h"
 
 namespace vortex {
 
 struct LoggerState {
-    int min_level = 20; // INFO
+    int min_level = 20;  // INFO
     std::string format = "[%(level)] %(message)";
     bool console_on = true;
     std::vector<std::string> file_paths;
@@ -32,8 +33,9 @@ struct LoggerState {
     std::mutex mtx;
 };
 
-void register_log_module(std::unordered_map<std::string, ValuePtr>& std_modules);
+void register_log_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules);
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_LOG_MODULE_H
+#endif  // VORTEX_LOG_MODULE_H

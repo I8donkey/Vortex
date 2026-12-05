@@ -3,13 +3,15 @@
 // 全部返回标量（str/int/bool），解释器与编译器语义一致。
 // ============================================================
 #include "os_module.h"
-#include "value.h"
-#include "interpreter.h"
+
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
-#include <algorithm>
-#include <filesystem>
+
+#include "interpreter.h"
+#include "value.h"
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -23,7 +25,9 @@ static std::vector<std::string>& global_args() {
     static std::vector<std::string> a;
     return a;
 }
-void os_set_global_args(const std::vector<std::string>& args) { global_args() = args; }
+void os_set_global_args(const std::vector<std::string>& args) {
+    global_args() = args;
+}
 static bool os_setenv(const std::string& name, const std::string& val) {
 #ifdef _WIN32
     std::string kv = name + "=" + val;
@@ -42,22 +46,30 @@ static bool os_unsetenv(const std::string& name) {
 #endif
 }
 
-void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) {
+void register_os_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules) {
     auto mod = Value::make_module();
     auto& u = *mod->module_rep;
 
-    auto mk_fn = [](const std::string& mname, const std::string& name, size_t min_a, size_t max_a,
+    auto mk_fn = [](const std::string& mname, const std::string& name,
+                    size_t min_a, size_t max_a,
                     std::function<ValuePtr(const ValueVec&)> fn) {
         auto fv = std::make_shared<FunctionValue>();
-        fv->name = name; fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a || (max_a != (size_t)-1 && args.size() > max_a))
+        fv->name = name;
+        fv->is_builtin = true;
+        fv->builtin_fn = [mname, name, min_a, max_a, fn](
+                             const ValueVec& args, Environment&) -> ValuePtr {
+            if (args.size() < min_a ||
+                (max_a != (size_t)-1 && args.size() > max_a))
                 throw RuntimeError(mname + "." + name + " expects " +
-                    std::to_string(min_a) + "~" + std::to_string(max_a) + " args, got " +
-                    std::to_string(args.size()));
+                                   std::to_string(min_a) + "~" +
+                                   std::to_string(max_a) + " args, got " +
+                                   std::to_string(args.size()));
             return fn(args);
         };
-        auto v = Value::make_none(); v->type = ValueType::Function; v->fn_rep = fv;
+        auto v = Value::make_none();
+        v->type = ValueType::Function;
+        v->fn_rep = fv;
         return v;
     };
     auto add = [&](const std::string& n, size_t a0, size_t a1,
@@ -70,10 +82,12 @@ void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) 
         return Value::make_str(v ? v : "");
     });
     add("hasenv", 1, 1, [&](const ValueVec& a) {
-        return Value::make_bool(std::getenv(a[0]->to_string().c_str()) != nullptr);
+        return Value::make_bool(std::getenv(a[0]->to_string().c_str()) !=
+                                nullptr);
     });
     add("setenv", 2, 2, [&](const ValueVec& a) {
-        return Value::make_bool(os_setenv(a[0]->to_string(), a[1]->to_string()));
+        return Value::make_bool(
+            os_setenv(a[0]->to_string(), a[1]->to_string()));
     });
     add("unsetenv", 1, 1, [&](const ValueVec& a) {
         return Value::make_bool(os_unsetenv(a[0]->to_string()));
@@ -142,7 +156,8 @@ void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) 
         const std::string p = a[0]->to_string();
         size_t s = p.find_last_of("/\\");
         size_t d = p.find_last_of('.');
-        if (d == std::string::npos || d == 0 || (s != std::string::npos && d < s))
+        if (d == std::string::npos || d == 0 ||
+            (s != std::string::npos && d < s))
             return Value::make_str("");
         return Value::make_str(p.substr(d));
     });
@@ -152,7 +167,8 @@ void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) 
         auto r = Value::make_list();
         std::error_code ec;
         std::vector<std::string> names;
-        for (std::filesystem::directory_iterator it(a[0]->to_string(), ec), end; it != end; it.increment(ec)) {
+        for (std::filesystem::directory_iterator it(a[0]->to_string(), ec), end;
+             it != end; it.increment(ec)) {
             if (ec) break;
             names.push_back(it->path().filename().string());
         }
@@ -165,9 +181,14 @@ void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) 
     });
     add("arg", 1, 1, [&](const ValueVec& a) {
         long long i = 0;
-        try { i = std::stoll(a[0]->to_string()); } catch (...) { throw RuntimeError("os.arg: bad index"); }
+        try {
+            i = std::stoll(a[0]->to_string());
+        } catch (...) {
+            throw RuntimeError("os.arg: bad index");
+        }
         auto& g = global_args();
-        if (i < 0 || i >= (long long)g.size()) throw RuntimeError("os.arg: index out of range");
+        if (i < 0 || i >= (long long)g.size())
+            throw RuntimeError("os.arg: index out of range");
         return Value::make_str(g[(size_t)i]);
     });
 
@@ -178,4 +199,4 @@ void register_os_module(std::unordered_map<std::string, ValuePtr>& std_modules) 
     std_modules["os"] = mod;
 }
 
-} // namespace vortex
+}  // namespace vortex

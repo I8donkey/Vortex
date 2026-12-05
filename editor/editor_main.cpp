@@ -8,13 +8,12 @@
  *   vortex_editor a.vt b.vt c.vt      # 启动并打开多个文件
  */
 
-#include "MainWindow.h"
-
 #include <QApplication>
 #include <QStringList>
 
-int main(int argc, char *argv[])
-{
+#include "MainWindow.h"
+
+int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
     QApplication::setApplicationName(QStringLiteral("Vortex Editor"));
@@ -28,8 +27,7 @@ int main(int argc, char *argv[])
     const QStringList args = app.arguments();
     if (args.size() > 1) {
         QStringList files;
-        for (int i = 1; i < args.size(); ++i)
-            files.append(args.at(i));
+        for (int i = 1; i < args.size(); ++i) files.append(args.at(i));
         win.openFiles(files);
     }
 

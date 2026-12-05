@@ -2,9 +2,9 @@
 #define VORTEX_AST_H
 
 #include <memory>
-#include <vector>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace vortex {
 
@@ -32,8 +32,8 @@ struct TypeSpec {
 struct ParamDecl {
     TypeSpecPtr type;
     std::string name;
-    ExprPtr default_value;  // 可为空
-    bool is_vararg = false; // *args
+    ExprPtr default_value;   // 可为空
+    bool is_vararg = false;  // *args
 };
 
 // ========== 表达式基类 ==========
@@ -50,8 +50,8 @@ enum class ExprKind {
     ListInit,
     DictInit,
     Lambda,
-    AddressOf,   // @x
-    Dereference, // ~x
+    AddressOf,    // @x
+    Dereference,  // ~x
     Cast,
     ListComp,
     DictComp,
@@ -60,13 +60,24 @@ enum class ExprKind {
 struct Expr {
     ExprKind kind;
     virtual ~Expr() = default;
-protected:
+
+   protected:
     explicit Expr(ExprKind k) : kind(k) {}
 };
 
 // 字面量
 struct LiteralExpr : Expr {
-    enum class LitKind { Int, Float, ExtFloat, Char, Unichar, Bool, String, UniString, None };
+    enum class LitKind {
+        Int,
+        Float,
+        ExtFloat,
+        Char,
+        Unichar,
+        Bool,
+        String,
+        UniString,
+        None
+    };
     LitKind lit_kind;
     long long int_val = 0;
     unsigned long long uint_val = 0;
@@ -81,25 +92,31 @@ struct LiteralExpr : Expr {
 // 标识符
 struct IdentifierExpr : Expr {
     std::string name;
-    explicit IdentifierExpr(std::string n) : Expr(ExprKind::Identifier), name(std::move(n)) {}
+    explicit IdentifierExpr(std::string n)
+        : Expr(ExprKind::Identifier), name(std::move(n)) {}
 };
 
 // 一元运算符
 struct UnaryOpExpr : Expr {
-    std::string op;   // "!", "+", "-", "~", "@" or a custom symbol like "++++"
+    std::string op;  // "!", "+", "-", "~", "@" or a custom symbol like "++++"
     ExprPtr operand;
-    bool postfix = false;   // true: `a++++` (operator written after the operand)
+    bool postfix = false;  // true: `a++++` (operator written after the operand)
     UnaryOpExpr(std::string o, ExprPtr e)
         : Expr(ExprKind::UnaryOp), op(std::move(o)), operand(std::move(e)) {}
 };
 
 // 二元运算符
 struct BinaryOpExpr : Expr {
-    std::string op;   // "+", "-", "*", "/", "//", "%", "**", "&", "|", "^", "&&", "||", ...
+    std::string
+        op;  // "+", "-", "*", "/", "//", "%", "**", "&", "|", "^", "&&",
+             // "||", ...
     ExprPtr left;
     ExprPtr right;
     BinaryOpExpr(std::string o, ExprPtr l, ExprPtr r)
-        : Expr(ExprKind::BinaryOp), op(std::move(o)), left(std::move(l)), right(std::move(r)) {}
+        : Expr(ExprKind::BinaryOp),
+          op(std::move(o)),
+          left(std::move(l)),
+          right(std::move(r)) {}
 };
 
 // 三目条件
@@ -108,23 +125,30 @@ struct TernaryOpExpr : Expr {
     ExprPtr then_e;
     ExprPtr else_e;
     TernaryOpExpr(ExprPtr c, ExprPtr t, ExprPtr e)
-        : Expr(ExprKind::TernaryOp), cond(std::move(c)), then_e(std::move(t)), else_e(std::move(e)) {}
+        : Expr(ExprKind::TernaryOp),
+          cond(std::move(c)),
+          then_e(std::move(t)),
+          else_e(std::move(e)) {}
 };
 
 // 赋值与复合赋值
 struct AssignOpExpr : Expr {
-    std::string op;   // "=", "+=", ...
+    std::string op;  // "=", "+=", ...
     ExprPtr target;
     ExprPtr value;
     AssignOpExpr(std::string o, ExprPtr t, ExprPtr v)
-        : Expr(ExprKind::AssignOp), op(std::move(o)), target(std::move(t)), value(std::move(v)) {}
+        : Expr(ExprKind::AssignOp),
+          op(std::move(o)),
+          target(std::move(t)),
+          value(std::move(v)) {}
 };
 
 // 函数调用
 struct CallExpr : Expr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
-    std::vector<std::pair<std::string, ExprPtr>> kwargs; // 命名参数 (name, value)
+    std::vector<std::pair<std::string, ExprPtr>>
+        kwargs;  // 命名参数 (name, value)
     CallExpr(ExprPtr c, std::vector<ExprPtr> a)
         : Expr(ExprKind::Call), callee(std::move(c)), args(std::move(a)) {}
 };
@@ -134,7 +158,9 @@ struct MemberAccessExpr : Expr {
     ExprPtr object;
     std::string member;
     MemberAccessExpr(ExprPtr o, std::string m)
-        : Expr(ExprKind::MemberAccess), object(std::move(o)), member(std::move(m)) {}
+        : Expr(ExprKind::MemberAccess),
+          object(std::move(o)),
+          member(std::move(m)) {}
 };
 
 // 下标访问 a[b]
@@ -142,19 +168,25 @@ struct SubscriptExpr : Expr {
     ExprPtr object;
     ExprPtr index;
     SubscriptExpr(ExprPtr o, ExprPtr i)
-        : Expr(ExprKind::Subscript), object(std::move(o)), index(std::move(i)) {}
+        : Expr(ExprKind::Subscript),
+          object(std::move(o)),
+          index(std::move(i)) {}
 };
 
 // 列表初始化 [1,2,3]
 struct ListInitExpr : Expr {
     std::vector<ExprPtr> elements;
     ListInitExpr() : Expr(ExprKind::ListInit) {}
-    explicit ListInitExpr(std::vector<ExprPtr> es) : Expr(ExprKind::ListInit), elements(std::move(es)) {}
+    explicit ListInitExpr(std::vector<ExprPtr> es)
+        : Expr(ExprKind::ListInit), elements(std::move(es)) {}
 };
 
 // 字典初始化 {k1:v1, k2:v2} 或 [(k,v),...]
 struct DictInitExpr : Expr {
-    struct KV { ExprPtr key; ExprPtr value; };
+    struct KV {
+        ExprPtr key;
+        ExprPtr value;
+    };
     std::vector<KV> pairs;
     DictInitExpr() : Expr(ExprKind::DictInit) {}
 };
@@ -164,7 +196,7 @@ struct ListCompExpr : Expr {
     ExprPtr element;
     std::string var;
     ExprPtr container;
-    ExprPtr cond; // optional
+    ExprPtr cond;  // optional
     ListCompExpr() : Expr(ExprKind::ListComp) {}
 };
 
@@ -174,7 +206,7 @@ struct DictCompExpr : Expr {
     ExprPtr value;
     std::string var;
     ExprPtr container;
-    ExprPtr cond; // optional
+    ExprPtr cond;  // optional
     DictCompExpr() : Expr(ExprKind::DictComp) {}
 };
 
@@ -187,10 +219,12 @@ struct LambdaExpr : Expr {
 
 // 类型转换函数调用被视作 Cast 表达式
 struct CastExpr : Expr {
-    std::string target_type; // "int","str",...
+    std::string target_type;  // "int","str",...
     ExprPtr value;
     CastExpr(std::string t, ExprPtr v)
-        : Expr(ExprKind::Cast), target_type(std::move(t)), value(std::move(v)) {}
+        : Expr(ExprKind::Cast),
+          target_type(std::move(t)),
+          value(std::move(v)) {}
 };
 
 // ========== 语句基类 ==========
@@ -220,22 +254,23 @@ enum class StmtKind {
 
 struct Stmt {
     StmtKind kind;
-    int line = 0;   // 源码位置（parser 记录；0=未知）
+    int line = 0;  // 源码位置（parser 记录；0=未知）
     int col = 0;
     virtual ~Stmt() = default;
-protected:
+
+   protected:
     explicit Stmt(StmtKind k) : kind(k) {}
 };
 
 // 变量声明（含 auto 推导与解构绑定）
 struct VarDeclStmt : Stmt {
     TypeSpecPtr type;
-    std::vector<std::pair<std::string, ExprPtr>> names; // name, optional init
+    std::vector<std::pair<std::string, ExprPtr>> names;  // name, optional init
     // Per-name sigil: 0 = value, '~' = reference alias (int ~a = b),
     // '@' = address variable (int @a = b). Empty means all values.
     std::vector<char> sigils;
-    bool destructuring = false;                         // auto [a, b, c] = expr;
-    ExprPtr unpack_init;                                // 解构右值（destructuring 时有效）
+    bool destructuring = false;  // auto [a, b, c] = expr;
+    ExprPtr unpack_init;         // 解构右值（destructuring 时有效）
     VarDeclStmt() : Stmt(StmtKind::VarDecl) {}
 };
 
@@ -250,14 +285,15 @@ struct ConstDeclStmt : Stmt {
 // 断言 assert <cond> [, <msg>];
 struct AssertStmt : Stmt {
     ExprPtr cond;
-    ExprPtr message; // optional
+    ExprPtr message;  // optional
     AssertStmt() : Stmt(StmtKind::Assert) {}
 };
 
 // 赋值语句（包装 AssignOpExpr）
 struct AssignStmt : Stmt {
-    ExprPtr assign; // AssignOpExpr 或复合赋值
-    explicit AssignStmt(ExprPtr a) : Stmt(StmtKind::Assign), assign(std::move(a)) {}
+    ExprPtr assign;  // AssignOpExpr 或复合赋值
+    explicit AssignStmt(ExprPtr a)
+        : Stmt(StmtKind::Assign), assign(std::move(a)) {}
 };
 
 // match 语句 match <expr> { case <pattern>: <body> ... }
@@ -265,7 +301,7 @@ struct AssignStmt : Stmt {
 struct BlockStmt;
 struct MatchStmt : Stmt {
     struct Case {
-        ExprPtr pattern;               // 字面量或绑定标识符；nullptr = 通配
+        ExprPtr pattern;  // 字面量或绑定标识符；nullptr = 通配
         std::unique_ptr<BlockStmt> body;
     };
     ExprPtr subject;
@@ -276,9 +312,12 @@ struct MatchStmt : Stmt {
 // class 声明 class Name(Father) { [type field;]* [def method(self,...){...}]* }
 struct FunctionDefStmt;
 struct ClassDeclStmt : Stmt {
-    struct Field { std::string type; std::string name; };
+    struct Field {
+        std::string type;
+        std::string name;
+    };
     std::string name;
-    std::string parent;                 // 父类名（空 = 无父类，单继承）
+    std::string parent;  // 父类名（空 = 无父类，单继承）
     std::vector<Field> fields;
     std::vector<std::unique_ptr<FunctionDefStmt>> methods;
     ClassDeclStmt() : Stmt(StmtKind::ClassDecl) {}
@@ -288,18 +327,18 @@ struct ClassDeclStmt : Stmt {
 //   一元： 返回类型 operator 运算符 类型 形参 { 体 }
 //   二元： 返回类型 operator 类型 形参 运算符 类型 形参 { 体 }
 struct OperatorDeclStmt : Stmt {
-    std::string ret_type;                 // 返回类型名
-    std::string op;                       // 运算符文本（如 "+" / "-" / ">" / "++++"）
-    bool unary = false;                   // prefix form (kept for codegen compatibility)
+    std::string ret_type;  // 返回类型名
+    std::string op;        // 运算符文本（如 "+" / "-" / ">" / "++++"）
+    bool unary = false;    // prefix form (kept for codegen compatibility)
     // Form of the operator declaration:
     //   'p' prefix   `operator(1) $ int a`
     //   'b' infix    `operator(1) int a + int b`
     //   's' postfix  `operator(1) int a ++++`
     //   'x' bracket  `operator(1) float f [int a]`  (op == "[]")
     char form = 'b';
-    int priority = 1;                     // smaller binds first (>= 1)
-    std::string left_type, left_name;     // 左（一元时即唯一）操作数
-    std::string right_type, right_name;   // 二元时的右操作数
+    int priority = 1;                    // smaller binds first (>= 1)
+    std::string left_type, left_name;    // 左（一元时即唯一）操作数
+    std::string right_type, right_name;  // 二元时的右操作数
     std::unique_ptr<BlockStmt> body;
     OperatorDeclStmt() : Stmt(StmtKind::OperatorDecl) {}
 };
@@ -307,7 +346,8 @@ struct OperatorDeclStmt : Stmt {
 // 表达式语句
 struct ExprStmt : Stmt {
     ExprPtr expr;
-    explicit ExprStmt(ExprPtr e) : Stmt(StmtKind::ExprStmt), expr(std::move(e)) {}
+    explicit ExprStmt(ExprPtr e)
+        : Stmt(StmtKind::ExprStmt), expr(std::move(e)) {}
 };
 
 // 语句块
@@ -318,7 +358,10 @@ struct BlockStmt : Stmt {
 
 // If
 struct IfStmt : Stmt {
-    struct Elif { ExprPtr cond; std::unique_ptr<BlockStmt> body; };
+    struct Elif {
+        ExprPtr cond;
+        std::unique_ptr<BlockStmt> body;
+    };
     ExprPtr cond;
     std::unique_ptr<BlockStmt> then_body;
     std::vector<Elif> elif_list;
@@ -341,26 +384,32 @@ struct WhileStmt : Stmt {
     WhileStmt() : Stmt(StmtKind::While) {}
 };
 
-struct BreakStmt : Stmt { BreakStmt() : Stmt(StmtKind::Break) {} };
-struct ContinueStmt : Stmt { ContinueStmt() : Stmt(StmtKind::Continue) {} };
+struct BreakStmt : Stmt {
+    BreakStmt() : Stmt(StmtKind::Break) {}
+};
+struct ContinueStmt : Stmt {
+    ContinueStmt() : Stmt(StmtKind::Continue) {}
+};
 
 // return
 struct ReturnStmt : Stmt {
-    ExprPtr value; // 可为空
-    explicit ReturnStmt(ExprPtr v = nullptr) : Stmt(StmtKind::Return), value(std::move(v)) {}
+    ExprPtr value;  // 可为空
+    explicit ReturnStmt(ExprPtr v = nullptr)
+        : Stmt(StmtKind::Return), value(std::move(v)) {}
 };
 
 // del
 struct DelStmt : Stmt {
     bool delete_all = false;
-    std::vector<ExprPtr> targets; // Identifier or Dereference
+    std::vector<ExprPtr> targets;  // Identifier or Dereference
     DelStmt() : Stmt(StmtKind::Del) {}
 };
 
-// 函数定义：def name(...){...} / <返回类型> name(...){...} / auto name(...){...}
+// 函数定义：def name(...){...} / <返回类型> name(...){...} / auto
+// name(...){...}
 struct FunctionDefStmt : Stmt {
     std::string name;
-    std::string ret_type;   // 声明的返回类型名；空或 "auto" = 自动推导
+    std::string ret_type;  // 声明的返回类型名；空或 "auto" = 自动推导
     std::vector<ParamDeclPtr> params;
     std::unique_ptr<BlockStmt> body;
     FunctionDefStmt() : Stmt(StmtKind::FunctionDef) {}
@@ -380,7 +429,7 @@ struct ExtDefStmt : Stmt {
     std::string ret_type;
     std::string name;
     std::vector<std::pair<std::string, std::string>> params;  // (类型, 形参名)
-    std::string lib;                                          // from "..." 指定的库（空=默认搜索）
+    std::string lib;  // from "..." 指定的库（空=默认搜索）
     ExtDefStmt() : Stmt(StmtKind::ExtDef) {}
 };
 
@@ -388,7 +437,7 @@ struct ExtDefStmt : Stmt {
 struct ImportStmt : Stmt {
     std::string module;
     std::string alias;
-    std::vector<std::string> items; // from import
+    std::vector<std::string> items;  // from import
     bool is_from = false;
     ImportStmt() : Stmt(StmtKind::Import) {}
 };
@@ -408,6 +457,6 @@ struct Program {
     std::vector<StmtPtr> stmts;
 };
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_AST_H
+#endif  // VORTEX_AST_H

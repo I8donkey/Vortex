@@ -34,15 +34,16 @@
 #ifndef VORTEX_THREAD_MODULE_H
 #define VORTEX_THREAD_MODULE_H
 
-#include "value.h"
-#include <thread>
-#include <mutex>
-#include <condition_variable>
 #include <atomic>
-#include <future>
-#include <queue>
+#include <condition_variable>
 #include <functional>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <queue>
+#include <thread>
+
+#include "value.h"
 
 namespace vortex {
 
@@ -72,7 +73,7 @@ struct ChannelHandle {
     std::mutex mtx;
     std::condition_variable cv;
     bool closed = false;
-    size_t capacity = 0; // 0 = 无界
+    size_t capacity = 0;  // 0 = 无界
 };
 using ChannelPtr = std::shared_ptr<ChannelHandle>;
 
@@ -94,8 +95,9 @@ struct ThreadPoolHandle {
 };
 using ThreadPoolPtr = std::shared_ptr<ThreadPoolHandle>;
 
-void register_thread_module(std::unordered_map<std::string, ValuePtr>& std_modules);
+void register_thread_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules);
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_THREAD_MODULE_H
+#endif  // VORTEX_THREAD_MODULE_H

@@ -1,20 +1,20 @@
 #ifndef VORTEX_VALUE_H
 #define VORTEX_VALUE_H
 
-#include <string>
-#include <vector>
-#include <deque>
-#include <set>
-#include <unordered_set>
-#include <map>
-#include <unordered_map>
-#include <list>
-#include <memory>
-#include <functional>
-#include <sstream>
-#include <variant>
 #include <any>
+#include <deque>
+#include <functional>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace vortex {
 
@@ -22,30 +22,30 @@ namespace vortex {
 enum class ValueType {
     None,
     Bool,
-    Int,        // long long 内部表示（含 short/char 等）
-    UInt,       // unsigned long long
-    Float,      // double 内部表示
-    Char,       // ASCII char
-    Unichar,    // Unicode codepoint (int)
-    Str,        // ASCII string
-    UniStr,     // Unicode string (UTF-8 inside)
-    Bin,        // bytes (vector<unsigned char>)
-    MemAdr,     // memory address (reference to variable)
-    List,       // doubly-linked list (use std::list<Value>)
-    Stack,      // LIFO (vector as stack)
-    Queue,      // FIFO (std::deque)
-    Set,        // ordered set (std::set, key -> Value hash)
-    UndSet,     // unordered set (std::unordered_set)
-    Dict,       // hash map
-    Pair,       // (a, b)
-    Tuple,      // fixed tuple
-    Function,   // user-defined / built-in
-    Module,     // 标准库模块（math / time / random）
-    Class,      // class 定义对象（module_rep 存方法表）
-    Instance,   // class 实例（module_rep 存字段值）
-    Opaque,     // 不透明句柄：GPU资源 / 2D精灵 / 3D节点 等扩展对象
-    Error,      // 错误对象（类型名 + 消息），供 raise / catch 使用
-    ExtFloat,   // 精确十进制浮点（str_val 存规范十进制文本）
+    Int,       // long long 内部表示（含 short/char 等）
+    UInt,      // unsigned long long
+    Float,     // double 内部表示
+    Char,      // ASCII char
+    Unichar,   // Unicode codepoint (int)
+    Str,       // ASCII string
+    UniStr,    // Unicode string (UTF-8 inside)
+    Bin,       // bytes (vector<unsigned char>)
+    MemAdr,    // memory address (reference to variable)
+    List,      // doubly-linked list (use std::list<Value>)
+    Stack,     // LIFO (vector as stack)
+    Queue,     // FIFO (std::deque)
+    Set,       // ordered set (std::set, key -> Value hash)
+    UndSet,    // unordered set (std::unordered_set)
+    Dict,      // hash map
+    Pair,      // (a, b)
+    Tuple,     // fixed tuple
+    Function,  // user-defined / built-in
+    Module,    // 标准库模块（math / time / random）
+    Class,     // class 定义对象（module_rep 存方法表）
+    Instance,  // class 实例（module_rep 存字段值）
+    Opaque,    // 不透明句柄：GPU资源 / 2D精灵 / 3D节点 等扩展对象
+    Error,     // 错误对象（类型名 + 消息），供 raise / catch 使用
+    ExtFloat,  // 精确十进制浮点（str_val 存规范十进制文本）
 };
 
 struct Value;
@@ -60,39 +60,47 @@ struct FunctionDefStmt;
 // ========== 函数对象 ==========
 struct FunctionValue {
     std::string name;
-    std::vector<std::pair<std::string, std::string>> params; // name, type (unused dynamic)
+    std::vector<std::pair<std::string, std::string>>
+        params;  // name, type (unused dynamic)
     std::vector<std::string> param_names;
-    ValueVec default_args; // parallel
+    ValueVec default_args;  // parallel
     bool has_vararg = false;
     bool is_builtin = false;
-    const FunctionDefStmt* def = nullptr; // AST
+    const FunctionDefStmt* def = nullptr;  // AST
     std::function<ValuePtr(const ValueVec&, Environment&)> builtin_fn;
 };
 
 // ========== MemAdr: 引用环境中的变量 ==========
 struct MemAdrValue {
-    std::string var_name;  // 引用的变量名
-    Environment* env = nullptr; // 所属环境
+    std::string var_name;        // 引用的变量名
+    Environment* env = nullptr;  // 所属环境
 };
 
 // ========== 复合/容器 ==========
-using ListRep   = std::list<ValuePtr>;
-using StackRep  = std::vector<ValuePtr>;
-using QueueRep  = std::deque<ValuePtr>;
+using ListRep = std::list<ValuePtr>;
+using StackRep = std::vector<ValuePtr>;
+using QueueRep = std::deque<ValuePtr>;
 
 // 为 set / undset / dict 提供可哈希比较的 Value 包装
 struct ValueHash;
 struct ValueEqual;
 struct ValueCompare;
 
-using SetRep    = std::set<ValuePtr, ValueCompare>;
+using SetRep = std::set<ValuePtr, ValueCompare>;
 using UndSetRep = std::unordered_set<ValuePtr, ValueHash, ValueEqual>;
-using DictRep   = std::unordered_map<ValuePtr, ValuePtr, ValueHash, ValueEqual>;
+using DictRep = std::unordered_map<ValuePtr, ValuePtr, ValueHash, ValueEqual>;
 
-struct PairRep { ValuePtr first; ValuePtr second; };
-struct ErrorRep { std::string type; std::string message; };
-using TupleRep  = std::vector<ValuePtr>;
-using ModuleRep = std::unordered_map<std::string, ValuePtr>; // 模块成员：常量或函数
+struct PairRep {
+    ValuePtr first;
+    ValuePtr second;
+};
+struct ErrorRep {
+    std::string type;
+    std::string message;
+};
+using TupleRep = std::vector<ValuePtr>;
+using ModuleRep =
+    std::unordered_map<std::string, ValuePtr>;  // 模块成员：常量或函数
 
 // ========== Opaque：不透明扩展对象（GPU / 2D / 3D 等资源句柄） ==========
 // 具体资源由各模块分配与释放，解释器仅负责生命周期与传递。
@@ -101,17 +109,31 @@ using ModuleRep = std::unordered_map<std::string, ValuePtr>; // 模块成员：�
 struct OpaqueResource {
     std::string kind;
     std::any payload;
-    std::function<void(OpaqueResource*)> deleter; // 可选自定义析构
+    std::function<void(OpaqueResource*)> deleter;  // 可选自定义析构
 
     explicit OpaqueResource(std::string k) : kind(std::move(k)) {}
-    template<class T>
-    OpaqueResource(std::string k, T&& p, std::function<void(OpaqueResource*)> d = nullptr)
-        : kind(std::move(k)), payload(std::forward<T>(p)), deleter(std::move(d)) {}
-    ~OpaqueResource() { if (deleter) deleter(this); }
+    template <class T>
+    OpaqueResource(std::string k, T&& p,
+                   std::function<void(OpaqueResource*)> d = nullptr)
+        : kind(std::move(k)),
+          payload(std::forward<T>(p)),
+          deleter(std::move(d)) {}
+    ~OpaqueResource() {
+        if (deleter) deleter(this);
+    }
 
-    template<class T> T& as() { return *std::any_cast<T>(&payload); }
-    template<class T> const T& as() const { return *std::any_cast<T>(&payload); }
-    template<class T> T* try_as() { return std::any_cast<T>(&payload); }
+    template <class T>
+    T& as() {
+        return *std::any_cast<T>(&payload);
+    }
+    template <class T>
+    const T& as() const {
+        return *std::any_cast<T>(&payload);
+    }
+    template <class T>
+    T* try_as() {
+        return std::any_cast<T>(&payload);
+    }
 };
 
 // ========== 哈希与比较 functors ==========
@@ -135,7 +157,7 @@ struct Value : std::enable_shared_from_this<Value> {
     unsigned long long uint_val = 0;
     double float_val = 0.0;
     int char_val = 0;
-    std::string str_val; // for Str/UniStr
+    std::string str_val;  // for Str/UniStr
     std::vector<unsigned char> bin_val;
 
     std::shared_ptr<ListRep> list_rep;
@@ -191,7 +213,8 @@ struct Value : std::enable_shared_from_this<Value> {
     // 真值判断
     bool truthy() const;
     // 类型提升为数值（计算用）- 返回 (is_float, d, i, u)
-    void promote_to_numeric(bool& is_float, double& d, long long& i, unsigned long long& u) const;
+    void promote_to_numeric(bool& is_float, double& d, long long& i,
+                            unsigned long long& u) const;
 };
 
 // ========== 操作：返回新 ValuePtr，异常用字符串抛 ==========
@@ -244,17 +267,18 @@ std::string format_value(const ValuePtr& v, const std::string& spec);
 
 // 异常类
 class RuntimeError : public std::exception {
-public:
+   public:
     explicit RuntimeError(std::string m, std::string t = "Error")
         : msg_(std::move(m)), type_(std::move(t)) {}
     const char* what() const noexcept override { return msg_.c_str(); }
     const std::string& message() const { return msg_; }
     const std::string& type() const { return type_; }
-private:
+
+   private:
     std::string msg_;
     std::string type_;
 };
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_VALUE_H
+#endif  // VORTEX_VALUE_H

@@ -2,20 +2,21 @@
 // gui_module.cpp — GUI 模块实现（基于 Qt 控件）
 // ============================================================
 #include "gui_module.h"
-#include "interpreter.h"
 
 #include <QApplication>
-#include <QMainWindow>
-#include <QWidget>
-#include <QLabel>
-#include <QPushButton>
-#include <QLineEdit>
-#include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMainWindow>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QVariant>
+#include <QWidget>
 #include <functional>
 #include <sstream>
+
+#include "interpreter.h"
 
 namespace vortex {
 
@@ -41,22 +42,30 @@ inline std::shared_ptr<GuiWidget> gui_to_gw(const ValuePtr& v) {
     return std::any_cast<std::shared_ptr<GuiWidget>>(v->opaque_rep->payload);
 }
 
-void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules) {
+void register_gui_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules) {
     auto mod = Value::make_module();
     auto& u = *mod->module_rep;
 
-    auto mk_fn = [](const std::string& mname, const std::string& name, size_t min_a, size_t max_a,
+    auto mk_fn = [](const std::string& mname, const std::string& name,
+                    size_t min_a, size_t max_a,
                     std::function<ValuePtr(const ValueVec&)> fn) {
         auto fv = std::make_shared<FunctionValue>();
-        fv->name = name; fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a || (max_a != (size_t)-1 && args.size() > max_a))
+        fv->name = name;
+        fv->is_builtin = true;
+        fv->builtin_fn = [mname, name, min_a, max_a, fn](
+                             const ValueVec& args, Environment&) -> ValuePtr {
+            if (args.size() < min_a ||
+                (max_a != (size_t)-1 && args.size() > max_a))
                 throw RuntimeError(mname + "." + name + " expects " +
-                    std::to_string(min_a) + "~" + std::to_string(max_a) + " args, got " +
-                    std::to_string(args.size()));
+                                   std::to_string(min_a) + "~" +
+                                   std::to_string(max_a) + " args, got " +
+                                   std::to_string(args.size()));
             return fn(args);
         };
-        auto v = Value::make_none(); v->type = ValueType::Function; v->fn_rep = fv;
+        auto v = Value::make_none();
+        v->type = ValueType::Function;
+        v->fn_rep = fv;
         return v;
     };
 
@@ -78,21 +87,24 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
         auto gw = std::make_shared<GuiWidget>();
         gw->widget = central;  // 返回 central widget 以便添加布局/子控件
         // 把 QMainWindow 也存起来方便 show()
-        win->setProperty("vortex_main", QVariant::fromValue(reinterpret_cast<qlonglong>(win)));
+        win->setProperty("vortex_main",
+                         QVariant::fromValue(reinterpret_cast<qlonglong>(win)));
         return gui_wrap("gui_window", gw);
     });
 
     // ==== 控件创建 ====
     add("label", 2, 2, [&](const ValueVec& a) -> ValuePtr {
         QWidget* parent = gui_to_widget(a[0]);
-        auto lbl = new QLabel(QString::fromStdString(a[1]->to_string()), parent);
+        auto lbl =
+            new QLabel(QString::fromStdString(a[1]->to_string()), parent);
         auto gw = std::make_shared<GuiWidget>();
         gw->widget = lbl;
         return gui_wrap("gui_widget", gw);
     });
     add("button", 2, 2, [&](const ValueVec& a) -> ValuePtr {
         QWidget* parent = gui_to_widget(a[0]);
-        auto btn = new QPushButton(QString::fromStdString(a[1]->to_string()), parent);
+        auto btn =
+            new QPushButton(QString::fromStdString(a[1]->to_string()), parent);
         auto gw = std::make_shared<GuiWidget>();
         gw->widget = btn;
         return gui_wrap("gui_widget", gw);
@@ -100,7 +112,8 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
     add("input", 1, 2, [&](const ValueVec& a) -> ValuePtr {
         QWidget* parent = gui_to_widget(a[0]);
         auto le = new QLineEdit(parent);
-        if (a.size() >= 2) le->setText(QString::fromStdString(a[1]->to_string()));
+        if (a.size() >= 2)
+            le->setText(QString::fromStdString(a[1]->to_string()));
         auto gw = std::make_shared<GuiWidget>();
         gw->widget = le;
         return gui_wrap("gui_widget", gw);
@@ -136,11 +149,20 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
         auto gw = gui_to_gw(a[0]);
         if (gw && gw->widget) {
             auto btn = qobject_cast<QPushButton*>(gw->widget);
-            if (btn) { btn->setText(QString::fromStdString(a[1]->to_string())); return Value::make_none(); }
+            if (btn) {
+                btn->setText(QString::fromStdString(a[1]->to_string()));
+                return Value::make_none();
+            }
             auto lbl = qobject_cast<QLabel*>(gw->widget);
-            if (lbl) { lbl->setText(QString::fromStdString(a[1]->to_string())); return Value::make_none(); }
+            if (lbl) {
+                lbl->setText(QString::fromStdString(a[1]->to_string()));
+                return Value::make_none();
+            }
             auto le = qobject_cast<QLineEdit*>(gw->widget);
-            if (le) { le->setText(QString::fromStdString(a[1]->to_string())); return Value::make_none(); }
+            if (le) {
+                le->setText(QString::fromStdString(a[1]->to_string()));
+                return Value::make_none();
+            }
         }
         return Value::make_none();
     });
@@ -160,10 +182,12 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
     // ==== 事件 ====
     add("on_click", 2, 2, [&](const ValueVec& a) -> ValuePtr {
         auto gw = gui_to_gw(a[0]);
-        if (!gw || !gw->widget) throw RuntimeError("gui.on_click: not a widget");
+        if (!gw || !gw->widget)
+            throw RuntimeError("gui.on_click: not a widget");
         auto btn = qobject_cast<QPushButton*>(gw->widget);
         if (!btn) throw RuntimeError("gui.on_click: not a button");
-        if (a[1]->type != ValueType::Function) throw RuntimeError("gui.on_click: expects a function");
+        if (a[1]->type != ValueType::Function)
+            throw RuntimeError("gui.on_click: expects a function");
         auto fn = a[1]->fn_rep;
         extern Interpreter* g_gui_active_interpreter;
         auto interp = g_gui_active_interpreter;
@@ -178,7 +202,8 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
                 } else if (fn->def) {
                     interp->call_user_function(fn.get(), empty);
                 }
-            } catch (...) {}
+            } catch (...) {
+            }
         });
         return Value::make_none();
     });
@@ -188,9 +213,12 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
         auto gw = gui_to_gw(a[0]);
         if (gw && gw->widget) {
             // 找到 QMainWindow 父
-            auto mainWin = qobject_cast<QMainWindow*>(gw->widget->parentWidget());
-            if (mainWin) mainWin->show();
-            else gw->widget->show();
+            auto mainWin =
+                qobject_cast<QMainWindow*>(gw->widget->parentWidget());
+            if (mainWin)
+                mainWin->show();
+            else
+                gw->widget->show();
         }
         return Value::make_none();
     });
@@ -203,7 +231,7 @@ void register_gui_module(std::unordered_map<std::string, ValuePtr>& std_modules)
     // ==== 消息框 ====
     add("msgbox", 2, 3, [&](const ValueVec& a) -> ValuePtr {
         QString title = QString::fromStdString(a[0]->to_string());
-        QString text  = QString::fromStdString(a[1]->to_string());
+        QString text = QString::fromStdString(a[1]->to_string());
         QMessageBox::information(nullptr, title, text);
         return Value::make_none();
     });
@@ -228,4 +256,4 @@ void gui_set_active_interpreter(Interpreter* interp) {
     g_gui_active_interpreter = interp;
 }
 
-} // namespace vortex
+}  // namespace vortex

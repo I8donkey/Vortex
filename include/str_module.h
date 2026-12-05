@@ -6,14 +6,16 @@
 #ifndef VORTEX_STR_MODULE_H
 #define VORTEX_STR_MODULE_H
 
-#include <unordered_map>
-#include <string>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 namespace vortex {
-struct Value; using ValuePtr = std::shared_ptr<Value>;
+struct Value;
+using ValuePtr = std::shared_ptr<Value>;
 
-void register_str_module(std::unordered_map<std::string, ValuePtr>& std_modules);
+void register_str_module(
+    std::unordered_map<std::string, ValuePtr>& std_modules);
 
-} // namespace vortex
-#endif // VORTEX_STR_MODULE_H
+}  // namespace vortex
+#endif  // VORTEX_STR_MODULE_H

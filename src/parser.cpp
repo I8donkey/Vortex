@@ -1,4 +1,5 @@
 #include "parser.h"
+
 #include <sstream>
 #include <stdexcept>
 
@@ -12,7 +13,10 @@ const Token& Parser::peek(size_t off) const {
 }
 Token Parser::advance() { return toks_[pos_++]; }
 bool Parser::match(TokenType t) {
-    if (check(t)) { advance(); return true; }
+    if (check(t)) {
+        advance();
+        return true;
+    }
     return false;
 }
 Token Parser::expect(TokenType t, const std::string& what) {
@@ -20,7 +24,8 @@ Token Parser::expect(TokenType t, const std::string& what) {
     std::ostringstream oss;
     oss << "[" << peek().line << ":" << peek().col << "] "
         << "Expected " << (what.empty() ? token_type_name_str(t) : what)
-        << " but got '" << peek().text << "' (" << token_type_name_str(peek_t()) << ")";
+        << " but got '" << peek().text << "' (" << token_type_name_str(peek_t())
+        << ")";
     error(oss.str());
     return {};
 }
@@ -34,7 +39,10 @@ void Parser::error(const std::string& msg) {
 // This keeps semicolons optional for one-statement-per-line code while still
 // rejecting two statements separated only by whitespace on the same line.
 void Parser::end_stmt() {
-    if (check(TokenType::Semicolon)) { advance(); return; }
+    if (check(TokenType::Semicolon)) {
+        advance();
+        return;
+    }
     if (check(TokenType::EndOfFile) || check(TokenType::RBrace)) return;
     if (pos_ > 0 && peek().line > toks_[pos_ - 1].line) return;
     std::ostringstream oss;
@@ -46,33 +54,57 @@ void Parser::end_stmt() {
 // operator 重载允许的运算符 token（禁止 ~ @ = 以及括号/花括号/#）
 static bool is_overloadable_op(TokenType t) {
     switch (t) {
-        case TokenType::Plus: case TokenType::Minus: case TokenType::Star:
-        case TokenType::Slash: case TokenType::SlashSlash: case TokenType::Percent:
-        case TokenType::StarStar: case TokenType::Amp: case TokenType::Pipe:
-        case TokenType::Caret: case TokenType::Shl: case TokenType::Shr:
-        case TokenType::AmpAmp: case TokenType::PipePipe:
-        case TokenType::EqEq: case TokenType::NotEq:
-        case TokenType::Less: case TokenType::Greater:
-        case TokenType::LessEq: case TokenType::GreaterEq:
+        case TokenType::Plus:
+        case TokenType::Minus:
+        case TokenType::Star:
+        case TokenType::Slash:
+        case TokenType::SlashSlash:
+        case TokenType::Percent:
+        case TokenType::StarStar:
+        case TokenType::Amp:
+        case TokenType::Pipe:
+        case TokenType::Caret:
+        case TokenType::Shl:
+        case TokenType::Shr:
+        case TokenType::AmpAmp:
+        case TokenType::PipePipe:
+        case TokenType::EqEq:
+        case TokenType::NotEq:
+        case TokenType::Less:
+        case TokenType::Greater:
+        case TokenType::LessEq:
+        case TokenType::GreaterEq:
         case TokenType::Bang:
             return true;
-        default: return false;
+        default:
+            return false;
     }
 }
 
 static bool is_forbidden_op_token(TokenType t) {
-    return t == TokenType::Tilde || t == TokenType::At || t == TokenType::Assign;
+    return t == TokenType::Tilde || t == TokenType::At ||
+           t == TokenType::Assign;
 }
 
 // ======= helpers =======
 static bool is_assign_op(TokenType t) {
     switch (t) {
-        case TokenType::Assign: case TokenType::PlusEq: case TokenType::MinusEq:
-        case TokenType::StarEq: case TokenType::SlashEq: case TokenType::SlashSlashEq:
-        case TokenType::PercentEq: case TokenType::StarStarEq:
-        case TokenType::AmpEq: case TokenType::PipeEq: case TokenType::CaretEq:
-        case TokenType::ShlEq: case TokenType::ShrEq: return true;
-        default: return false;
+        case TokenType::Assign:
+        case TokenType::PlusEq:
+        case TokenType::MinusEq:
+        case TokenType::StarEq:
+        case TokenType::SlashEq:
+        case TokenType::SlashSlashEq:
+        case TokenType::PercentEq:
+        case TokenType::StarStarEq:
+        case TokenType::AmpEq:
+        case TokenType::PipeEq:
+        case TokenType::CaretEq:
+        case TokenType::ShlEq:
+        case TokenType::ShrEq:
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -85,16 +117,21 @@ std::unique_ptr<Program> Parser::parse_program() {
         try {
             Token start = peek();
             auto s = parse_stmt();
-            if (s) { s->line = start.line; s->col = start.col; prog->stmts.push_back(std::move(s)); }
+            if (s) {
+                s->line = start.line;
+                s->col = start.col;
+                prog->stmts.push_back(std::move(s));
+            }
         } catch (const std::runtime_error& e) {
             // Error recovery: skip until a semicolon or a closing brace.
             while (!check(TokenType::EndOfFile) &&
                    !check(TokenType::Semicolon) && !check(TokenType::RBrace))
                 advance();
-            // Always consume the stop token. Otherwise, when recovery lands on a
-            // stray '}', the outer loop would re-parse from the same position and
-            // spin forever.
-            if (check(TokenType::Semicolon) || check(TokenType::RBrace)) advance();
+            // Always consume the stop token. Otherwise, when recovery lands on
+            // a stray '}', the outer loop would re-parse from the same position
+            // and spin forever.
+            if (check(TokenType::Semicolon) || check(TokenType::RBrace))
+                advance();
         }
     }
     return prog;
@@ -102,10 +139,12 @@ std::unique_ptr<Program> Parser::parse_program() {
 
 StmtPtr Parser::parse_stmt() {
     // 跳过多余分号
-    while (match(TokenType::Semicolon)) {}
+    while (match(TokenType::Semicolon)) {
+    }
     if (check(TokenType::EndOfFile)) return nullptr;
 
-    // if / for / while / def / import / try / return / break / continue / del / const
+    // if / for / while / def / import / try / return / break / continue / del /
+    // const
     if (check(TokenType::Kw_if)) return parse_if();
     if (check(TokenType::Kw_for)) return parse_for();
     if (check(TokenType::Kw_while)) return parse_while();
@@ -116,12 +155,21 @@ StmtPtr Parser::parse_stmt() {
     if (check(TokenType::Kw_def) && peek_t(1) == TokenType::Kw_operator)
         return parse_operator_decl();
     if (check(TokenType::Kw_def)) return parse_function_def();
-    if (check(TokenType::Kw_import) || check(TokenType::Kw_from)) return parse_import();
+    if (check(TokenType::Kw_import) || check(TokenType::Kw_from))
+        return parse_import();
     if (check(TokenType::Kw_try)) return parse_try();
     if (check(TokenType::Kw_raise)) return parse_raise();
     if (check(TokenType::Kw_extdef)) return parse_extdef();
-    if (check(TokenType::Kw_break)) { advance(); end_stmt(); return std::make_unique<BreakStmt>(); }
-    if (check(TokenType::Kw_continue)) { advance(); end_stmt(); return std::make_unique<ContinueStmt>(); }
+    if (check(TokenType::Kw_break)) {
+        advance();
+        end_stmt();
+        return std::make_unique<BreakStmt>();
+    }
+    if (check(TokenType::Kw_continue)) {
+        advance();
+        end_stmt();
+        return std::make_unique<ContinueStmt>();
+    }
     if (check(TokenType::Kw_return)) {
         advance();
         ExprPtr v;
@@ -142,14 +190,15 @@ StmtPtr Parser::parse_stmt() {
         peek_t(1) == TokenType::Kw_operator) {
         return parse_operator_decl();
     }
-    // 带返回类型的函数定义：<类型> 名字 ( 形参 ) { 体 }（auto 亦可，自动推导返回类型）
+    // 带返回类型的函数定义：<类型> 名字 ( 形参 ) { 体 }（auto
+    // 亦可，自动推导返回类型）
     if (is_type_keyword(peek_t()) && peek(1).type == TokenType::Identifier &&
         peek_t(2) == TokenType::LParen) {
         auto ret = parse_type_spec();
         return parse_function_def_typed(std::move(ret));
     }
-    // 变量声明或表达式：检查下一个标识符后面是否是另一个标识符（声明形式: typename x;）
-    // 或者是 type keyword 开头
+    // 变量声明或表达式：检查下一个标识符后面是否是另一个标识符（声明形式:
+    // typename x;） 或者是 type keyword 开头
     if (is_type_keyword(peek_t())) {
         return parse_decl_or_stmt();
     }
@@ -161,8 +210,10 @@ StmtPtr Parser::parse_decl_or_stmt() {
     // 可能：<type-keyword> [generic] <identifier> (, <identifier>)* [= init] ;
     // 或者：<identifier> = ... ;（赋值）
     // 或者：<expression> ;（表达式语句，如 call）
-    // 为简单起见：先尝试解析一个表达式（可能是 type keyword 做标识符的情况会失败回退）
-    // 策略：若第一个 token 是 type-keyword 且第二个 token 是 Identifier / type-keyword / '*'（删除所有）/ '(' / ',' 的情况下按声明走
+    // 为简单起见：先尝试解析一个表达式（可能是 type keyword
+    // 做标识符的情况会失败回退） 策略：若第一个 token 是 type-keyword 且第二个
+    // token 是 Identifier / type-keyword / '*'（删除所有）/ '(' / ','
+    // 的情况下按声明走
     if (is_type_keyword(peek_t())) {
         TokenType first = peek_t();
         // 看第二个 token：若为 Identifier 或 '*' 或 ',' 或 '[' 则认为是声明
@@ -177,9 +228,10 @@ StmtPtr Parser::parse_decl_or_stmt() {
         // 进入 parse_expr_as_stmt
     }
     // 用户类名声明：<ClassName> <var> (= ...) ;   （如 Point p = Point(3,4);）
-    if (peek_t() == TokenType::Identifier && peek(1).type == TokenType::Identifier) {
+    if (peek_t() == TokenType::Identifier &&
+        peek(1).type == TokenType::Identifier) {
         std::string cls = peek().text;
-        advance(); // 消费类名作为类型
+        advance();  // 消费类名作为类型
         return parse_var_decl(std::make_unique<TypeSpec>(cls));
     }
     auto e = parse_expr();
@@ -204,8 +256,10 @@ StmtPtr Parser::parse_expr_as_stmt(ExprPtr first_expr) {
 
 StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
     TypeSpecPtr type;
-    if (type_hint) type = std::move(type_hint);
-    else type = parse_type_spec();
+    if (type_hint)
+        type = std::move(type_hint);
+    else
+        type = parse_type_spec();
     const std::string tname = type ? type->base_name : std::string();
 
     auto stmt = std::make_unique<VarDeclStmt>();
@@ -214,7 +268,9 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
     // 解构声明：auto [a, b, c] = 表达式;
     if (check(TokenType::LBrack)) {
         if (tname != "auto")
-            error("destructuring declaration requires 'auto' (e.g. auto [a, b] = expr;)");
+            error(
+                "destructuring declaration requires 'auto' (e.g. auto [a, b] = "
+                "expr;)");
         advance();
         while (true) {
             Token n = expect(TokenType::Identifier, "variable name");
@@ -236,8 +292,13 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
         }
         // Reference ('~') / address ('@') sigil before the declared name.
         char sigil = 0;
-        if (check(TokenType::Tilde)) { sigil = '~'; advance(); }
-        else if (check(TokenType::At)) { sigil = '@'; advance(); }
+        if (check(TokenType::Tilde)) {
+            sigil = '~';
+            advance();
+        } else if (check(TokenType::At)) {
+            sigil = '@';
+            advance();
+        }
         Token n = expect(TokenType::Identifier, "variable name");
         std::string name = n.text;
         ExprPtr init;
@@ -252,7 +313,8 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
     // auto 必须有初值（类型由初值推导）
     if (tname == "auto") {
         for (auto& [nm, init] : stmt->names)
-            if (!init) error("'auto' variable '" + nm + "' requires an initializer");
+            if (!init)
+                error("'auto' variable '" + nm + "' requires an initializer");
     }
     return stmt;
 }
@@ -263,7 +325,8 @@ StmtPtr Parser::parse_const_decl() {
     // 支持两种写法：
     //   const <type> <name> = value;   （显式类型）
     //   const <name> = value;          （类型推导，省略类型）
-    if (!(peek_t() == TokenType::Identifier && peek(1).type == TokenType::Assign)) {
+    if (!(peek_t() == TokenType::Identifier &&
+          peek(1).type == TokenType::Assign)) {
         stmt->type = parse_type_spec();
     }
     Token n = expect(TokenType::Identifier, "constant name");
@@ -280,7 +343,11 @@ std::unique_ptr<BlockStmt> Parser::parse_block() {
     while (!check(TokenType::RBrace) && !check(TokenType::EndOfFile)) {
         Token start = peek();
         auto s = parse_stmt();
-        if (s) { s->line = start.line; s->col = start.col; blk->stmts.push_back(std::move(s)); }
+        if (s) {
+            s->line = start.line;
+            s->col = start.col;
+            blk->stmts.push_back(std::move(s));
+        }
     }
     expect(TokenType::RBrace);
     return blk;
@@ -306,7 +373,7 @@ StmtPtr Parser::parse_if() {
         }
         if (match(TokenType::Kw_else)) {
             if (check(TokenType::Kw_if)) {
-                advance();   // consume the 'if' of 'else if'
+                advance();  // consume the 'if' of 'else if'
                 IfStmt::Elif e;
                 expect(TokenType::LParen);
                 e.cond = parse_expr();
@@ -349,7 +416,10 @@ StmtPtr Parser::parse_assert() {
     auto stmt = std::make_unique<AssertStmt>();
     expect(TokenType::Kw_assert);
     bool paren = false;
-    if (check(TokenType::LParen)) { advance(); paren = true; }
+    if (check(TokenType::LParen)) {
+        advance();
+        paren = true;
+    }
     stmt->cond = parse_expr();
     if (match(TokenType::Comma)) {
         stmt->message = parse_expr();
@@ -373,7 +443,7 @@ StmtPtr Parser::parse_match() {
     while (!check(TokenType::RBrace) && !check(TokenType::EndOfFile)) {
         MatchStmt::Case cs;
         if (match(TokenType::Kw_default)) {
-            cs.pattern = nullptr; // 通配
+            cs.pattern = nullptr;  // 通配
         } else {
             expect(TokenType::Kw_case);
             cs.pattern = parse_expr();
@@ -402,12 +472,16 @@ StmtPtr Parser::parse_class() {
         if (check(TokenType::Kw_operator) ||
             ((is_type_keyword(peek_t()) || check(TokenType::Identifier)) &&
              peek_t(1) == TokenType::Kw_operator))
-            error("operator declarations cannot be written inside a class; put them at top level");
+            error(
+                "operator declarations cannot be written inside a class; put "
+                "them at "
+                "top level");
         if (check(TokenType::Kw_def)) {
             auto fn = parse_function_def();
             auto* fd = static_cast<FunctionDefStmt*>(fn.release());
             stmt->methods.push_back(std::unique_ptr<FunctionDefStmt>(fd));
-        } else if (is_type_keyword(peek_t()) && peek(1).type == TokenType::Identifier &&
+        } else if (is_type_keyword(peek_t()) &&
+                   peek(1).type == TokenType::Identifier &&
                    peek_t(2) == TokenType::LParen) {
             // <返回类型> name(形参) { 体 } / auto name(形参) { 体 }
             auto ret = parse_type_spec();
@@ -445,7 +519,7 @@ StmtPtr Parser::parse_operator_decl() {
     auto stmt = std::make_unique<OperatorDeclStmt>();
     if (check(TokenType::Kw_def)) {
         advance();
-        stmt->ret_type = "object";           // no explicit return type
+        stmt->ret_type = "object";  // no explicit return type
     } else {
         stmt->ret_type = parse_type_spec()->base_name;
     }
@@ -474,12 +548,14 @@ StmtPtr Parser::parse_operator_decl() {
             stmt->op = "[]";
             stmt->form = 'x';
             stmt->right_type = parse_type_spec()->base_name;
-            stmt->right_name = expect(TokenType::Identifier, "operand name").text;
+            stmt->right_name =
+                expect(TokenType::Identifier, "operand name").text;
             expect(TokenType::RBrack);
         } else {
             if (!is_op_symbol_token(peek_t())) {
                 if (is_forbidden_op_token(peek_t()))
-                    error("operator '" + peek().text + "' cannot be overloaded");
+                    error("operator '" + peek().text +
+                          "' cannot be overloaded");
                 error("expected an operator in operator declaration");
             }
             Token op = advance();
@@ -492,7 +568,8 @@ StmtPtr Parser::parse_operator_decl() {
                 stmt->unary = false;
                 stmt->form = 'b';
                 stmt->right_type = parse_type_spec()->base_name;
-                stmt->right_name = expect(TokenType::Identifier, "operand name").text;
+                stmt->right_name =
+                    expect(TokenType::Identifier, "operand name").text;
             }
         }
     }
@@ -509,12 +586,14 @@ StmtPtr Parser::parse_del() {
         while (true) {
             // 目标：标识符或 ~x 解引用
             if (match(TokenType::Tilde)) {
-                auto id = parse_atom(); // ~x 其实我们通过解析 Identifier 包装成解引用
+                auto id = parse_atom();  // ~x 其实我们通过解析 Identifier
+                                         // 包装成解引用
                 auto e = std::make_unique<UnaryOpExpr>("~", std::move(id));
                 stmt->targets.push_back(std::move(e));
             } else {
                 Token n = expect(TokenType::Identifier, "variable to delete");
-                stmt->targets.push_back(std::make_unique<IdentifierExpr>(n.text));
+                stmt->targets.push_back(
+                    std::make_unique<IdentifierExpr>(n.text));
             }
             if (!match(TokenType::Comma)) break;
         }
@@ -529,7 +608,8 @@ StmtPtr Parser::parse_function_def() {
     return parse_function_def_body(std::make_unique<FunctionDefStmt>());
 }
 
-// <返回类型> name(形参) { 体 } / auto name(形参) { 体 }（auto → 自动推导返回类型）
+// <返回类型> name(形参) { 体 } / auto name(形参) { 体 }（auto →
+// 自动推导返回类型）
 StmtPtr Parser::parse_function_def_typed(TypeSpecPtr ret) {
     auto stmt = std::make_unique<FunctionDefStmt>();
     stmt->ret_type = ret ? ret->base_name : std::string();
@@ -610,12 +690,13 @@ StmtPtr Parser::parse_try() {
     stmt->try_body = parse_block();
     if (match(TokenType::Kw_catch)) {
         if (match(TokenType::LParen)) {
-            // catch (e) 或 catch (Type e)：类型位接受内建类型关键字或用户/错误类名
+            // catch (e) 或 catch (Type
+            // e)：类型位接受内建类型关键字或用户/错误类名
             if (is_type_keyword(peek_t())) {
                 stmt->exception_type = parse_type_spec()->base_name;
             } else if (check(TokenType::Identifier) &&
                        peek(1).type == TokenType::Identifier) {
-                stmt->exception_type = advance().text;   // 类名作类型
+                stmt->exception_type = advance().text;  // 类名作类型
             }
             Token var = expect(TokenType::Identifier, "exception var");
             stmt->exception_var = var.text;
@@ -645,7 +726,9 @@ StmtPtr Parser::parse_extdef() {
     expect(TokenType::Kw_extdef);
     auto ctype = [&]() -> std::string {
         if (check(TokenType::Identifier)) return advance().text;
-        error("expected a C type name (cint/cuint/clong/culong/cdouble/cstr/cptr)");
+        error(
+            "expected a C type name "
+            "(cint/cuint/clong/culong/cdouble/cstr/cptr)");
         return {};
     };
     stmt->ret_type = ctype();
@@ -654,7 +737,8 @@ StmtPtr Parser::parse_extdef() {
     if (!check(TokenType::RParen)) {
         while (true) {
             std::string pt = ctype();
-            std::string pn = expect(TokenType::Identifier, "parameter name").text;
+            std::string pn =
+                expect(TokenType::Identifier, "parameter name").text;
             stmt->params.push_back({pt, pn});
             if (!match(TokenType::Comma)) break;
         }
@@ -669,9 +753,12 @@ StmtPtr Parser::parse_extdef() {
 TypeSpecPtr Parser::parse_type_spec() {
     // 泛型支持 pair<a,b> / tuple<a,b,c>
     Token t;
-    if (is_type_keyword(peek_t())) t = advance();
-    else if (check(TokenType::Identifier)) t = advance(); // 用户自定义
-    else t = expect(TokenType::Typ_int, "type name");
+    if (is_type_keyword(peek_t()))
+        t = advance();
+    else if (check(TokenType::Identifier))
+        t = advance();  // 用户自定义
+    else
+        t = expect(TokenType::Typ_int, "type name");
     auto ts = std::make_unique<TypeSpec>(t.text);
     if (match(TokenType::Less)) {
         while (!check(TokenType::Greater) && !check(TokenType::EndOfFile)) {
@@ -690,8 +777,9 @@ ExprPtr Parser::parse_assign() {
     auto lhs = parse_ternary();
     if (is_assign_op(peek_t())) {
         std::string op = assign_op_str(advance().type);
-        auto rhs = parse_assign(); // 右结合
-        return std::make_unique<AssignOpExpr>(op, std::move(lhs), std::move(rhs));
+        auto rhs = parse_assign();  // 右结合
+        return std::make_unique<AssignOpExpr>(op, std::move(lhs),
+                                              std::move(rhs));
     }
     return lhs;
 }
@@ -702,7 +790,8 @@ ExprPtr Parser::parse_ternary() {
         auto t = parse_expr();
         expect(TokenType::Colon);
         auto e = parse_ternary();
-        return std::make_unique<TernaryOpExpr>(std::move(cond), std::move(t), std::move(e));
+        return std::make_unique<TernaryOpExpr>(std::move(cond), std::move(t),
+                                               std::move(e));
     }
     return cond;
 }
@@ -711,7 +800,8 @@ ExprPtr Parser::parse_or() {
     auto lhs = parse_and();
     while (match(TokenType::PipePipe)) {
         auto rhs = parse_and();
-        lhs = std::make_unique<BinaryOpExpr>("||", std::move(lhs), std::move(rhs));
+        lhs = std::make_unique<BinaryOpExpr>("||", std::move(lhs),
+                                             std::move(rhs));
     }
     return lhs;
 }
@@ -719,7 +809,8 @@ ExprPtr Parser::parse_and() {
     auto lhs = parse_bitor();
     while (match(TokenType::AmpAmp)) {
         auto rhs = parse_bitor();
-        lhs = std::make_unique<BinaryOpExpr>("&&", std::move(lhs), std::move(rhs));
+        lhs = std::make_unique<BinaryOpExpr>("&&", std::move(lhs),
+                                             std::move(rhs));
     }
     return lhs;
 }
@@ -727,7 +818,8 @@ ExprPtr Parser::parse_bitor() {
     auto lhs = parse_bitxor();
     while (match(TokenType::Pipe)) {
         auto rhs = parse_bitxor();
-        lhs = std::make_unique<BinaryOpExpr>("|", std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>("|", std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -735,7 +827,8 @@ ExprPtr Parser::parse_bitxor() {
     auto lhs = parse_bitand();
     while (match(TokenType::Caret)) {
         auto rhs = parse_bitand();
-        lhs = std::make_unique<BinaryOpExpr>("^", std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>("^", std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -743,7 +836,8 @@ ExprPtr Parser::parse_bitand() {
     auto lhs = parse_eq();
     while (match(TokenType::Amp)) {
         auto rhs = parse_eq();
-        lhs = std::make_unique<BinaryOpExpr>("&", std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>("&", std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -752,7 +846,8 @@ ExprPtr Parser::parse_eq() {
     while (check(TokenType::EqEq) || check(TokenType::NotEq)) {
         std::string op = token_type_name_str(advance().type);
         auto rhs = parse_rel();
-        lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -762,7 +857,8 @@ ExprPtr Parser::parse_rel() {
            check(TokenType::LessEq) || check(TokenType::GreaterEq)) {
         std::string op = token_type_name_str(advance().type);
         auto rhs = parse_shift();
-        lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -771,17 +867,20 @@ ExprPtr Parser::parse_shift() {
     while (check(TokenType::Shl) || check(TokenType::Shr)) {
         std::string op = token_type_name_str(advance().type);
         auto rhs = parse_add();
-        lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
 ExprPtr Parser::parse_add() {
     auto lhs = parse_mul();
-    while (check(TokenType::Plus) || check(TokenType::Minus) || check(TokenType::CustomOp)) {
+    while (check(TokenType::Plus) || check(TokenType::Minus) ||
+           check(TokenType::CustomOp)) {
         Token t = advance();
         std::string op = t.text;
         auto rhs = parse_mul();
-        lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -791,7 +890,8 @@ ExprPtr Parser::parse_mul() {
            check(TokenType::SlashSlash) || check(TokenType::Percent)) {
         std::string op = token_type_name_str(advance().type);
         auto rhs = parse_power();
-        lhs = std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
+        lhs =
+            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }
@@ -800,7 +900,8 @@ ExprPtr Parser::parse_power() {
     auto base = parse_unary();
     if (match(TokenType::StarStar)) {
         auto exp = parse_power();
-        return std::make_unique<BinaryOpExpr>("**", std::move(base), std::move(exp));
+        return std::make_unique<BinaryOpExpr>("**", std::move(base),
+                                              std::move(exp));
     }
     return base;
 }
@@ -861,7 +962,7 @@ ExprPtr Parser::parse_postfix() {
                     if (peek_t() == TokenType::Identifier &&
                         peek(1).type == TokenType::Assign) {
                         std::string kw = advance().text;
-                        advance(); // 跳过 '='
+                        advance();  // 跳过 '='
                         kwargs.push_back({std::move(kw), parse_expr()});
                     } else {
                         args.push_back(parse_expr());
@@ -874,17 +975,21 @@ ExprPtr Parser::parse_postfix() {
             if (base && base->kind == ExprKind::Identifier) {
                 auto& id = static_cast<IdentifierExpr&>(*base);
                 if (args.size() == 1 &&
-                    (id.name == "int" || id.name == "uint" || id.name == "long" ||
-                     id.name == "ulong" || id.name == "float" || id.name == "double" ||
-                     id.name == "bool" || id.name == "str" || id.name == "unistr" ||
-                     id.name == "bin" || id.name == "char" || id.name == "unichar" ||
+                    (id.name == "int" || id.name == "uint" ||
+                     id.name == "long" || id.name == "ulong" ||
+                     id.name == "float" || id.name == "double" ||
+                     id.name == "bool" || id.name == "str" ||
+                     id.name == "unistr" || id.name == "bin" ||
+                     id.name == "char" || id.name == "unichar" ||
                      id.name == "extfloat")) {
                     // Cast
-                    base = std::make_unique<CastExpr>(id.name, std::move(args[0]));
+                    base =
+                        std::make_unique<CastExpr>(id.name, std::move(args[0]));
                     continue;
                 }
             }
-            auto call = std::make_unique<CallExpr>(std::move(base), std::move(args));
+            auto call =
+                std::make_unique<CallExpr>(std::move(base), std::move(args));
             call->kwargs = std::move(kwargs);
             base = std::move(call);
             continue;
@@ -892,9 +997,11 @@ ExprPtr Parser::parse_postfix() {
         if (match(TokenType::Dot)) {
             // 成员名：标识符或关键字（如 regex.match 中 match 已是关键字）
             if (check(TokenType::Identifier) ||
-                (peek_t() >= TokenType::Kw_def && peek_t() <= TokenType::Kw_not)) {
+                (peek_t() >= TokenType::Kw_def &&
+                 peek_t() <= TokenType::Kw_not)) {
                 Token m = advance();
-                base = std::make_unique<MemberAccessExpr>(std::move(base), m.text);
+                base =
+                    std::make_unique<MemberAccessExpr>(std::move(base), m.text);
                 continue;
             }
             error("Expected member name after '.'");
@@ -903,24 +1010,29 @@ ExprPtr Parser::parse_postfix() {
         if (match(TokenType::LBrack)) {
             auto idx = parse_expr();
             expect(TokenType::RBrack);
-            base = std::make_unique<SubscriptExpr>(std::move(base), std::move(idx));
+            base = std::make_unique<SubscriptExpr>(std::move(base),
+                                                   std::move(idx));
             continue;
         }
-        // User-defined postfix symbol (`a++++`): only when nothing that can begin
-        // an operand follows, otherwise it is an infix operator handled below.
+        // User-defined postfix symbol (`a++++`): only when nothing that can
+        // begin an operand follows, otherwise it is an infix operator handled
+        // below.
         if (check(TokenType::CustomOp)) {
             TokenType next = peek(1).type;
-            bool operand_follows = (next == TokenType::IntLit || next == TokenType::FloatLit ||
-                                    next == TokenType::ExtFloatLit || next == TokenType::StringLit ||
-                                    next == TokenType::UniStringLit || next == TokenType::CharLit ||
-                                    next == TokenType::UnicharLit || next == TokenType::TrueLit ||
-                                    next == TokenType::FalseLit || next == TokenType::NoneLit ||
-                                    next == TokenType::Identifier || next == TokenType::LParen ||
-                                    next == TokenType::LBrack || next == TokenType::Bang ||
-                                    next == TokenType::Tilde || next == TokenType::At ||
-                                    next == TokenType::Minus || next == TokenType::Plus ||
-                                    next == TokenType::Kw_not || next == TokenType::Kw_lambda ||
-                                    next == TokenType::CustomOp || is_type_keyword(next));
+            bool operand_follows =
+                (next == TokenType::IntLit || next == TokenType::FloatLit ||
+                 next == TokenType::ExtFloatLit ||
+                 next == TokenType::StringLit ||
+                 next == TokenType::UniStringLit ||
+                 next == TokenType::CharLit || next == TokenType::UnicharLit ||
+                 next == TokenType::TrueLit || next == TokenType::FalseLit ||
+                 next == TokenType::NoneLit || next == TokenType::Identifier ||
+                 next == TokenType::LParen || next == TokenType::LBrack ||
+                 next == TokenType::Bang || next == TokenType::Tilde ||
+                 next == TokenType::At || next == TokenType::Minus ||
+                 next == TokenType::Plus || next == TokenType::Kw_not ||
+                 next == TokenType::Kw_lambda || next == TokenType::CustomOp ||
+                 is_type_keyword(next));
             if (!operand_follows) {
                 Token t = advance();
                 auto e = std::make_unique<UnaryOpExpr>(t.text, std::move(base));
@@ -940,10 +1052,12 @@ ExprPtr Parser::parse_atom() {
         Token t = advance();
         auto e = std::make_unique<LiteralExpr>();
         e->lit_kind = LiteralExpr::LitKind::Int;
-        if (t.text.size() >= 2 && t.text[0] == '0' && (t.text[1] == 'x' || t.text[1] == 'X')) {
+        if (t.text.size() >= 2 && t.text[0] == '0' &&
+            (t.text[1] == 'x' || t.text[1] == 'X')) {
             e->lit_kind = LiteralExpr::LitKind::Int;
         }
-        e->int_val = t.int_val; e->uint_val = t.uint_val;
+        e->int_val = t.int_val;
+        e->uint_val = t.uint_val;
         e->str_val = t.text;
         return e;
     }
@@ -951,7 +1065,7 @@ ExprPtr Parser::parse_atom() {
         Token t = advance();
         auto e = std::make_unique<LiteralExpr>();
         e->lit_kind = LiteralExpr::LitKind::ExtFloat;
-        e->str_val = t.str_val;   // 原始十进制文本（保持精确）
+        e->str_val = t.str_val;  // 原始十进制文本（保持精确）
         return e;
     }
     if (check(TokenType::FloatLit)) {
@@ -1000,7 +1114,8 @@ ExprPtr Parser::parse_atom() {
             } while (match(TokenType::Comma));
             expect(TokenType::RParen);
             return std::make_unique<CallExpr>(
-                std::make_unique<IdentifierExpr>("make_tuple"), std::move(args));
+                std::make_unique<IdentifierExpr>("make_tuple"),
+                std::move(args));
         }
         expect(TokenType::RParen);
         return first;
@@ -1014,7 +1129,9 @@ ExprPtr Parser::parse_atom() {
             if (match(TokenType::Kw_for)) {
                 auto comp = std::make_unique<ListCompExpr>();
                 comp->element = std::move(first);
-                comp->var = expect(TokenType::Identifier, "comprehension variable").text;
+                comp->var =
+                    expect(TokenType::Identifier, "comprehension variable")
+                        .text;
                 expect(TokenType::Kw_in);
                 comp->container = parse_expr();
                 if (match(TokenType::Kw_if)) comp->cond = parse_expr();
@@ -1045,7 +1162,9 @@ ExprPtr Parser::parse_atom() {
                     auto comp = std::make_unique<DictCompExpr>();
                     comp->key = std::move(first);
                     comp->value = std::move(second);
-                    comp->var = expect(TokenType::Identifier, "comprehension variable").text;
+                    comp->var =
+                        expect(TokenType::Identifier, "comprehension variable")
+                            .text;
                     expect(TokenType::Kw_in);
                     comp->container = parse_expr();
                     if (match(TokenType::Kw_if)) comp->cond = parse_expr();
@@ -1071,8 +1190,8 @@ ExprPtr Parser::parse_atom() {
         if (is_dict) return dict;
         // set
         auto lst = std::make_unique<ListInitExpr>(std::move(set_list));
-        // 包装为 set(x) 的调用形式：用标识符 "set_init_marker" 加参数，由解释器通过 set 构造判定
-        // 更简单：使用特殊 Identifier + Call
+        // 包装为 set(x) 的调用形式：用标识符 "set_init_marker"
+        // 加参数，由解释器通过 set 构造判定 更简单：使用特殊 Identifier + Call
         auto callee = std::make_unique<IdentifierExpr>("__set_literal__");
         std::vector<ExprPtr> args;
         args.push_back(std::move(lst));
@@ -1109,7 +1228,8 @@ ExprPtr Parser::parse_lambda() {
         }
     }
     expect(TokenType::RParen);
-    if (match(TokenType::Colon)) {}
+    if (match(TokenType::Colon)) {
+    }
     expect(TokenType::LBrace);
     while (!check(TokenType::RBrace) && !check(TokenType::EndOfFile)) {
         auto s = parse_stmt();
@@ -1119,4 +1239,4 @@ ExprPtr Parser::parse_lambda() {
     return expr;
 }
 
-} // namespace vortex
+}  // namespace vortex

@@ -7,7 +7,8 @@
 #include <limits>
 #include <stdexcept>
 
-namespace vortex { namespace dec {
+namespace vortex {
+namespace dec {
 
 namespace {
 
@@ -57,7 +58,12 @@ std::vector<uint32_t> sub_big(const std::vector<uint32_t>& a,
     for (size_t i = 0; i < a.size(); ++i) {
         int64_t s = static_cast<int64_t>(a[i]) - borrow -
                     (i < b.size() ? static_cast<int64_t>(b[i]) : 0);
-        if (s < 0) { s += BASE; borrow = 1; } else { borrow = 0; }
+        if (s < 0) {
+            s += BASE;
+            borrow = 1;
+        } else {
+            borrow = 0;
+        }
         r[i] = static_cast<uint32_t>(s);
     }
     trim(r);
@@ -151,7 +157,7 @@ std::vector<uint32_t> shift10(const std::vector<uint32_t>& v, long long k) {
     unsigned r = static_cast<unsigned>(k % 9);
     std::vector<uint32_t> res;
     res.reserve(v.size() + static_cast<size_t>(q));
-    res.insert(res.begin(), static_cast<size_t>(q), 0u); // low zero limbs
+    res.insert(res.begin(), static_cast<size_t>(q), 0u);  // low zero limbs
     res.insert(res.end(), v.begin(), v.end());
     if (r) res = mul_small(res, pow10_small(r));
     trim(res);
@@ -159,7 +165,8 @@ std::vector<uint32_t> shift10(const std::vector<uint32_t>& v, long long k) {
 }
 
 // floor(v / 10^k) (k >= 0), i.e. drop k least-significant decimal digits.
-std::vector<uint32_t> shift10_down(const std::vector<uint32_t>& v, long long k) {
+std::vector<uint32_t> shift10_down(const std::vector<uint32_t>& v,
+                                   long long k) {
     if (v.empty() || k == 0) return v;
     long long q = k / 9;
     unsigned r = static_cast<unsigned>(k % 9);
@@ -171,16 +178,18 @@ std::vector<uint32_t> shift10_down(const std::vector<uint32_t>& v, long long k) 
 }
 
 // Knuth Algorithm D: q = u / v, r = u % v (v must be non-zero).
-void big_divmod(const std::vector<uint32_t>& u,
-                const std::vector<uint32_t>& v,
-                std::vector<uint32_t>& q,
-                std::vector<uint32_t>& r) {
+void big_divmod(const std::vector<uint32_t>& u, const std::vector<uint32_t>& v,
+                std::vector<uint32_t>& q, std::vector<uint32_t>& r) {
     q.clear();
     r.clear();
-    if (v.empty() || u.empty()) return;             // 0 / v, or guard
-    if (cmp_big(u, v) < 0) { r = u; trim(r); return; }
+    if (v.empty() || u.empty()) return;  // 0 / v, or guard
+    if (cmp_big(u, v) < 0) {
+        r = u;
+        trim(r);
+        return;
+    }
 
-    if (v.size() == 1) {                            // single-limb divisor
+    if (v.size() == 1) {  // single-limb divisor
         uint32_t d = v[0];
         q.assign(u.size(), 0);
         uint64_t rem = 0;
@@ -198,7 +207,8 @@ void big_divmod(const std::vector<uint32_t>& u,
     const size_t m = u.size() - n;
 
     // Normalize so that the top divisor limb is >= BASE/2.
-    uint32_t d = static_cast<uint32_t>(BASE64 / (static_cast<uint64_t>(v[n - 1]) + 1));
+    uint32_t d =
+        static_cast<uint32_t>(BASE64 / (static_cast<uint64_t>(v[n - 1]) + 1));
     std::vector<uint32_t> V = mul_small(v, d);
     std::vector<uint32_t> U = mul_small(u, d);
     U.resize(m + n + 1, 0u);
@@ -263,7 +273,10 @@ bool big_divides(const std::vector<uint32_t>& u,
 // Number of decimal digits (0 for the value zero).
 int decimal_digits(uint32_t x) {
     int n = 1;
-    while (x >= 10) { x /= 10; ++n; }
+    while (x >= 10) {
+        x /= 10;
+        ++n;
+    }
     return n;
 }
 
@@ -330,7 +343,7 @@ long long strip_decimal_zeros(std::vector<uint32_t>& v) {
     return cnt;
 }
 
-} // namespace
+}  // namespace
 
 // ============================================================
 // Public API
@@ -349,7 +362,7 @@ std::string format(const Decimal& d) {
     }
 
     long long nd = static_cast<long long>(digits.size());
-    long long point = nd + d.exp; // digits to the left of the point
+    long long point = nd + d.exp;  // digits to the left of the point
     if (point > 0 && point < nd) {
         out.append(digits, 0, static_cast<size_t>(point));
         out.push_back('.');
@@ -381,13 +394,16 @@ Decimal parse(const std::string& s) {
             any_digit = true;
             (seen_dot ? fracpart : intpart).push_back(c);
         } else if (c == '.') {
-            if (seen_dot) throw std::runtime_error("invalid extfloat literal: '" + s + "'");
+            if (seen_dot)
+                throw std::runtime_error("invalid extfloat literal: '" + s +
+                                         "'");
             seen_dot = true;
         } else {
             throw std::runtime_error("invalid extfloat literal: '" + s + "'");
         }
     }
-    if (!any_digit) throw std::runtime_error("invalid extfloat literal: '" + s + "'");
+    if (!any_digit)
+        throw std::runtime_error("invalid extfloat literal: '" + s + "'");
 
     Decimal d;
     d.coeff = from_digits(intpart + fracpart);
@@ -401,8 +417,8 @@ Decimal from_i64(long long v) {
     Decimal d;
     if (v == 0) return d;
     bool neg = v < 0;
-    uint64_t mag = neg ? static_cast<uint64_t>(-(v + 1)) + 1
-                       : static_cast<uint64_t>(v);
+    uint64_t mag =
+        neg ? static_cast<uint64_t>(-(v + 1)) + 1 : static_cast<uint64_t>(v);
     d.neg = neg;
     while (mag) {
         d.coeff.push_back(static_cast<uint32_t>(mag % BASE64));
@@ -429,11 +445,15 @@ std::string expand_exponent(const std::string& s) {
     std::string intp, fracp;
     bool dot = false;
     for (; i < mant.size(); ++i) {
-        if (mant[i] == '.') { dot = true; continue; }
+        if (mant[i] == '.') {
+            dot = true;
+            continue;
+        }
         (dot ? fracp : intp).push_back(mant[i]);
     }
     std::string digits = intp + fracp;
-    long long point = static_cast<long long>(intp.size()) + exp; // digits before point
+    long long point =
+        static_cast<long long>(intp.size()) + exp;  // digits before point
 
     std::string out;
     if (neg) out.push_back('-');
@@ -452,11 +472,13 @@ std::string expand_exponent(const std::string& s) {
     }
     return out;
 }
-} // namespace
+}  // namespace
 
 Decimal from_f64(double v) {
-    if (std::isnan(v)) throw std::runtime_error("cannot convert NaN to extfloat");
-    if (std::isinf(v)) throw std::runtime_error("cannot convert infinity to extfloat");
+    if (std::isnan(v))
+        throw std::runtime_error("cannot convert NaN to extfloat");
+    if (std::isinf(v))
+        throw std::runtime_error("cannot convert infinity to extfloat");
     if (v == 0.0) return Decimal{};
 
     char buf[64];
@@ -475,7 +497,7 @@ long long to_i64_trunc(const Decimal& d) {
     } else {
         intmag = shift10_down(d.coeff, -d.exp);
     }
-    const uint64_t limit = 9223372036854775808ull; // |LLONG_MIN|
+    const uint64_t limit = 9223372036854775808ull;  // |LLONG_MIN|
     uint64_t val = 0;
     bool overflow = false;
     for (size_t i = intmag.size(); i-- > 0;) {
@@ -486,8 +508,9 @@ long long to_i64_trunc(const Decimal& d) {
         val = val * BASE64 + intmag[i];
     }
     if (!overflow && val > limit) overflow = true;
-    if (overflow) return d.neg ? std::numeric_limits<long long>::min()
-                               : std::numeric_limits<long long>::max();
+    if (overflow)
+        return d.neg ? std::numeric_limits<long long>::min()
+                     : std::numeric_limits<long long>::max();
     if (d.neg) {
         if (val >= limit) return std::numeric_limits<long long>::min();
         return -static_cast<long long>(val);
@@ -522,9 +545,14 @@ Decimal add(const Decimal& a, const Decimal& b) {
         r.neg = x.neg;
     } else {
         int c = cmp_big(A, B);
-        if (c > 0) { r.coeff = sub_big(A, B); r.neg = x.neg; }
-        else if (c < 0) { r.coeff = sub_big(B, A); r.neg = y.neg; }
-        else return Decimal{};
+        if (c > 0) {
+            r.coeff = sub_big(A, B);
+            r.neg = x.neg;
+        } else if (c < 0) {
+            r.coeff = sub_big(B, A);
+            r.neg = y.neg;
+        } else
+            return Decimal{};
     }
     r.exp = e;
     normalize(r);
@@ -563,8 +591,10 @@ Decimal div(const Decimal& a, const Decimal& b) {
     // Termination test: after removing all factors 2 and 5 from the
     // denominator, the remaining part must divide the numerator.
     std::vector<uint32_t> g = Y;
-    while (try_div_small(g, 2)) {}
-    while (try_div_small(g, 5)) {}
+    while (try_div_small(g, 2)) {
+    }
+    while (try_div_small(g, 5)) {
+    }
     const bool terminating = big_divides(X, g);
 
     // Capture 26 significant digits (25 kept + 1 guard for rounding).
@@ -572,19 +602,29 @@ Decimal div(const Decimal& a, const Decimal& b) {
     std::vector<uint32_t> Q, R;
     {
         std::vector<uint32_t> num, den;
-        if (shift >= 0) { num = shift10(X, shift); den = Y; }
-        else { num = X; den = shift10(Y, -shift); }
+        if (shift >= 0) {
+            num = shift10(X, shift);
+            den = Y;
+        } else {
+            num = X;
+            den = shift10(Y, -shift);
+        }
         big_divmod(num, den, Q, R);
     }
 
     if (terminating) {
         long long extra = 0;
-        while (!R.empty()) { // keep widening until the quotient is exact
+        while (!R.empty()) {  // keep widening until the quotient is exact
             ++extra;
             ++shift;
             std::vector<uint32_t> num, den;
-            if (shift >= 0) { num = shift10(X, shift); den = Y; }
-            else { num = X; den = shift10(Y, -shift); }
+            if (shift >= 0) {
+                num = shift10(X, shift);
+                den = Y;
+            } else {
+                num = X;
+                den = shift10(Y, -shift);
+            }
             big_divmod(num, den, Q, R);
         }
         long long exp = D - 25 - extra;
@@ -618,8 +658,13 @@ Decimal rem(const Decimal& a, const Decimal& b) {
     bool qneg = a.neg != b.neg;
     long long E = a.exp - b.exp;
     std::vector<uint32_t> num, den, q, r;
-    if (E >= 0) { num = shift10(a.coeff, E); den = b.coeff; }
-    else { num = a.coeff; den = shift10(b.coeff, -E); }
+    if (E >= 0) {
+        num = shift10(a.coeff, E);
+        den = b.coeff;
+    } else {
+        num = a.coeff;
+        den = shift10(b.coeff, -E);
+    }
     big_divmod(num, den, q, r);
 
     Decimal quo;
@@ -632,7 +677,8 @@ Decimal rem(const Decimal& a, const Decimal& b) {
 
 Decimal pow_int(const Decimal& a, long long e) {
     if (e < 0)
-        throw std::runtime_error("extfloat power requires a non-negative integer exponent");
+        throw std::runtime_error(
+            "extfloat power requires a non-negative integer exponent");
     Decimal result = from_i64(1);
     Decimal base = a;
     normalize(base);
@@ -678,4 +724,5 @@ Decimal abs(const Decimal& a) {
     return r;
 }
 
-}} // namespace vortex::dec
+}  // namespace dec
+}  // namespace vortex

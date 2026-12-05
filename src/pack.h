@@ -25,32 +25,38 @@ struct Entry {
 };
 
 // 从路径读取文件全部字节；失败返回 false 并填 err
-bool read_file(const std::string& path, std::vector<unsigned char>& out, std::string& err);
+bool read_file(const std::string& path, std::vector<unsigned char>& out,
+               std::string& err);
 
 // 把 entries 写成一个 .vtp 文件（每个条目压缩为 LZMA2）
-bool write(const std::string& path, const std::vector<Entry>& entries, std::string& err);
+bool write(const std::string& path, const std::vector<Entry>& entries,
+           std::string& err);
 
 // 打开 .vtp，读取全部条目（自动解压）；失败返回 false 并填 err
-bool read_entries(const std::string& path, std::vector<Entry>& out, std::string& err);
+bool read_entries(const std::string& path, std::vector<Entry>& out,
+                  std::string& err);
 
 // 从 .vtp 读取单个条目（名称精确匹配）；找不到返回 false，err 为空但 ok=false
 bool read_entry(const std::string& path, const std::string& name,
                 std::vector<unsigned char>& out, std::string& err);
 
 // 压缩/解压单块数据（LZMA2）. 失败返回 false 并填 err
-bool compress(const std::vector<unsigned char>& in, std::vector<unsigned char>& out, std::string& err);
+bool compress(const std::vector<unsigned char>& in,
+              std::vector<unsigned char>& out, std::string& err);
 bool decompress(const std::vector<unsigned char>& in, size_t raw_len,
                 std::vector<unsigned char>& out, std::string& err);
 
 // 定位并读取模块源码文本：
-//   先在 base_dir 下找 <module>.vt，其次 <module>.vtp 里名为 "<module>.vt" 的条目。
+//   先在 base_dir 下找 <module>.vt，其次 <module>.vtp 里名为 "<module>.vt"
+//   的条目。
 // 返回 true 且 out=源码；否则 false，err 描述原因。
-// found_path（可选）返回实际命中的文件路径，供嵌套 import 继续按该文件目录解析。
+// found_path（可选）返回实际命中的文件路径，供嵌套 import
+// 继续按该文件目录解析。
 bool find_module_source(const std::string& module, const std::string& base_dir,
                         std::string& out, std::string& err,
                         std::string* found_path = nullptr);
 
-} // namespace pack
-} // namespace vortex
+}  // namespace pack
+}  // namespace vortex
 
-#endif // VORTEX_PACK_H
+#endif  // VORTEX_PACK_H

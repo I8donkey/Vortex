@@ -7,21 +7,23 @@
 #ifndef VORTEX_CODEGEN_H
 #define VORTEX_CODEGEN_H
 
-#include "ast.h"
-#include <string>
 #include <memory>
+#include <string>
 #include <vector>
+
+#include "ast.h"
 
 namespace vortex {
 
 // 编译产物（对象/最终 exe 均由此管线生成）
 struct BuildConfig {
-    std::string output;        // 输出 exe 路径
-    int opt_level = 2;         // 0..3
-    bool emit_asm = false;     // 是否同时生成 .s 汇编
-    bool debug = false;        // 是否生成 DWARF 调试信息（支持断点/变量查看）
-    std::string triple;        // 空 = 宿主默认
-    std::vector<std::string> link_files;  // 额外链接的目标文件/库（Lib-O3 的 extdef from 指定）
+    std::string output;     // 输出 exe 路径
+    int opt_level = 2;      // 0..3
+    bool emit_asm = false;  // 是否同时生成 .s 汇编
+    bool debug = false;     // 是否生成 DWARF 调试信息（支持断点/变量查看）
+    std::string triple;     // 空 = 宿主默认
+    std::vector<std::string>
+        link_files;  // 额外链接的目标文件/库（Lib-O3 的 extdef from 指定）
 };
 
 // LLVM 后端命名空间（内部实现细节彼此独立）
@@ -32,13 +34,13 @@ namespace cg {
 std::string compile_program(const Program& prog, std::string& ir_text,
                             const BuildConfig& cfg);
 
-} // namespace cg
+}  // namespace cg
 
 // 顶层：把 .vt 源码编译为独立可执行文件。
 // 返回 "" = 成功；否则返回错误描述。
 std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
                              const std::string& source_path = "");
 
-} // namespace vortex
+}  // namespace vortex
 
-#endif // VORTEX_CODEGEN_H
+#endif  // VORTEX_CODEGEN_H
