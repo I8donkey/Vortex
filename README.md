@@ -528,6 +528,18 @@ When a packed `.vt` declares `extdef ... from "..."`, `vtpm` also bundles the re
 
 Inside a **vmake project**, `vtpm pack .` (or `vtpm pack <project-dir>`) embeds the project scripts plus every file they reference, keeping paths relative to the root; `--no-project` opts out.
 
+`vtpm` is also a package manager. `vtpm install` resolves dependencies from `vtpm.json`, local `.vtp` files, or the [vortex-libs](https://github.com/i8donkey/vortex-libs) registry (`<registry>/<user>/<lib>/lib.json|lib.toml`), then writes them to `vt_modules/`, where `import` looks automatically:
+
+```sh
+git clone https://github.com/i8donkey/vortex-libs
+vtpm install                      # all dependencies from vtpm.json
+vtpm install mylib                # a single library
+```
+
+A library keeps `src/main.vt` and friends; installing it yields `vt_modules/<name>.vtp`, so `import mylib; mylib.func()` works (or `mylib.<file>.func()` when the library has no `main.vt`).
+
+Project settings live in `vtpm.json` (`vtpm config registry.url <git-url>`, `cache.dir`, `publish.user`, ...). `vtpm publish --user <name>` generates `<registry>/<user>/<lib>/{lib.json,LICENSE}`, builds `dist/<lib>-<version>.vtp`, and pushes the entry by default. Installed packages in `vt_modules/` are found by the interpreter, `vtcc` and `vmake` alike.
+
 Both the interpreter and `vtcc` support `.vt`/`.vtp` module imports.
 
 ---

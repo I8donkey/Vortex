@@ -99,7 +99,10 @@ vtpm list <pkg.vtp>
 vtpm extract <pkg.vtp> [-o dir]
 vtpm init [dir] [--name <name>]
 vtpm add <name-or-path> [--version <v>]
-vtpm install [dir]
+vtpm install [dir] [--registry <dir|url>] [<lib|user/lib> ...]
+vtpm config [--list] [<key> [<value>]] | --unset <key>
+vtpm publish [dir] [--registry <dir|url>] [--user <name>]
+             [--link <git-url>] [--version <v>] [--no-push]
 ```
 
 - `pack`：把一个或多个 `.vt` 打包为压缩的 `.vtp`；单个 `.vt` 且 `-o name.vtp` 时条目名为 `name.vt`，多个文件则各自保留文件名（库包）。
@@ -107,6 +110,74 @@ vtpm install [dir]
 - `init`：在目录中生成包清单 `vtpm.json`（`name`、`version`、`dependencies`）。
 - `add`：把依赖写入 `vtpm.json`；参数是本地 `.vtp`/`.vt` 路径时记录路径，否则记录版本号。
 - `install`：把依赖安装到 `vt_modules/`，`import` 会自动在该目录查找。
+- `config`：读写工程设置（存在 `vtpm.json` 的 `config` 对象）。
+- `publish`：按注册表规范生成库条目并（默认）提交推送。
+
+**从 vortex-libs 注册表安装。** `install` 接受 `lib` 或 `user/lib`（大小写不敏感）。每个依赖按以下顺序解析：
+
+1. `vtpm.json` 里记录的本地路径，或工程目录下的 `<name>.vtp`；
+2. vortex-libs 注册表：`<registry>/<用户名>/<库名>/lib.json|lib.toml`。
+
+注册表位置优先级：`--registry <dir|url>` → `$VORTEX_LIBS_DIR` → 配置项 `registry.path` → `<工程>/vortex-libs`。
+
+- 显式给出的 URL 必须克隆成功（失败直接退出 1），克隆到 `vt_modules/.cache/vortex-libs`（已有 `.git` 则复用）。
+- 使用默认位置且目录不存在时，自动克隆 `$VORTEX_LIBS_URL` → 配置项 `registry.url` → `https://github.com/i8donkey/vortex-libs`；克隆失败只警告，仍可安装本地 `.vtp`。
+
+```sh
+git clone https://github.com/i8donkey/vortex-libs
+vtpm install                      # 安装 vtpm.json 里的全部依赖
+vtpm install mylib                # 只安装某个库
+vtpm install alice/mylib          # 指定作者
+vtpm install --registry ../vortex-libs mylib
+```
+
+**配置（`vtpm config`）。** 键值保存在 `vtpm.json` 的 `config` 中，可覆盖注册表位置/URL、缓存目录与发布信息：
+
+```sh
+vtpm config registry.url https://mirror.example/vortex-libs.git
+vtpm config registry.path ../vortex-libs
+vtpm config cache.dir .cache/vtpm
+vtpm config publish.user alice
+vtpm config publish.link https://github.com/alice/mylib.git
+vtpm config --list
+vtpm config registry.path            # 读取
+vtpm config --unset registry.path
+```
+
+可用键：`registry.url`、`registry.path`、`cache.dir`、`publish.user`、`publish.link`、`publish.author`、`publish.license`。
+
+**发布（`vtpm publish`）。**
+
+```sh
+vtpm publish                       # 发布当前工程
+vtpm publish --user alice --link https://github.com/alice/mylib.git
+vtpm publish --registry ../vortex-libs --no-push
+```
+
+- 读取 `vtpm.json` 的 `name`/`version`/`description`；`--user`/`publish.user` 必填，`--link`/`publish.link` 或工程的 `git remote origin` 作为 `Link`。
+- 生成 `<registry>/<user>/<name>/{lib.json,LICENSE}`，并额外打包 `dist/<name>-<version>.vtp` 便于随 Release 分发。
+- 注册表是 git 仓库时默认 `git add/commit/push` 该条目；`--no-push` 只写本地。
+
+库清单示例（`lib.json`；`lib.toml` 为 `Name = "..."` 形式）：
+
+```json
+{
+  "Name": "mylib",
+  "Author": "alice",
+  "Version": "1.0.0",
+  "Description": "demo library",
+  "Link": "https://github.com/alice/mylib.git",
+  "License": "MIT"
+}
+```
+
+- `Link` 为 git 地址时自动克隆（浅克隆，缓存到 `cache.dir`，默认 `vt_modules/.cache/`）；为本地目录时直接使用；为空时使用注册表目录内的 `src/`。
+- 安装产物为 `vt_modules/<库名>.vtp`，条目取自库仓库的 `src/*.vt`（保留相对路径）。
+- 若库含 `src/main.vt`，会额外生成 `<库名>.vt` 别名，因此可直接 `import mylib; mylib.func()`；
+  库内 `main.vt` 对其他模块的 `import` 会在同一个 `.vtp` 内解析。
+- 若库有多个 `.vt` 且没有 `main.vt`，按命名空间使用：`import mylib; mylib.<文件名>.func()`。
+- 缺少依赖时返回非 0，并提示先克隆注册表或传入 `--registry`。
+- `vt_modules/` 同时被解释器、`vtcc` 与 `vmake` 搜索；vmake 工程的 `.vt` 目标可直接 `import mylib;`。
 
 **库包与命名空间。** 由多个 `.vt` 打成的 `.vtp` 可以直接作为命名空间导入：
 

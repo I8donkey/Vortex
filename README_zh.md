@@ -527,6 +527,18 @@ import mymath;                      # 之后仍可这样导入（删掉 .vt 也�
 
 在 **vmake 工程** 里，`vtpm pack .`（或 `vtpm pack <工程目录>`）会把工程脚本以及脚本引用的所有文件打进包，条目保留相对工程根的路径；加 `--no-project` 可只打显式列出的文件。
 
+`vtpm` 同时是包管理器：`vtpm install` 从 `vtpm.json`、本地 `.vtp` 或 [vortex-libs](https://github.com/i8donkey/vortex-libs) 注册表（`<registry>/<用户名>/<库名>/lib.json|lib.toml`）解析依赖，安装到 `vt_modules/`，`import` 会自动查找该目录：
+
+```sh
+git clone https://github.com/i8donkey/vortex-libs
+vtpm install          # 安装 vtpm.json 中的全部依赖
+vtpm install mylib    # 只安装一个库
+```
+
+库仓库保留 `src/main.vt` 等源码；安装后得到 `vt_modules/<库名>.vtp`，因此 `import mylib; mylib.func()` 可用（库中没有 `main.vt` 时按命名空间 `mylib.<文件名>.func()` 访问）。
+
+工程设置写在 `vtpm.json`（`vtpm config registry.url <git-url>`、`cache.dir`、`publish.user` 等）。`vtpm publish --user <用户名>` 会生成 `<registry>/<用户名>/<库名>/{lib.json,LICENSE}`、打包 `dist/<库名>-<版本>.vtp`，默认提交并推送该条目。安装到 `vt_modules/` 的包会被解释器、`vtcc` 与 `vmake` 自动找到。
+
 解释器与编译器 `vtcc` 均支持 `.vt`/`.vtp` 模块导入。
 
 ---

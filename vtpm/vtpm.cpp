@@ -6,6 +6,7 @@
 //   vtpm extract <pkg.vtp> [-o dir]                  # 解包还原
 // ============================================================
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +32,13 @@ static void usage(const char* p) {
     std::printf("  %s extract <pkg.vtp> [-o dir]\n", p);
     std::printf("  %s init [dir] [--name <name>]\n", p);
     std::printf("  %s add <name-or-path> [--version <v>]\n", p);
-    std::printf("  %s install [dir]\n", p);
+    std::printf(
+        "  %s install [dir] [--registry <dir|url>] [<lib|user/lib> ...]\n", p);
+    std::printf("  %s config [--list] [<key> [<value>]] | --unset <key>\n", p);
+    std::printf(
+        "  %s publish [dir] [--registry <dir|url>] [--user <name>]\n"
+        "                   [--link <git-url>] [--version <v>] [--no-push]\n",
+        p);
     std::printf("Options:\n");
     std::printf(
         "  --project [dir]   also pack every file referenced by the vmake "
@@ -46,6 +53,17 @@ static void usage(const char* p) {
         "\nA package packed from several .vt files is a library: `import "
         "pkg;`\n");
     std::printf("exposes each entry as a submodule (`pkg.a.func()`).\n");
+    std::printf(
+        "\ninstall resolves dependencies from vtpm.json, a local .vtp, or the\n"
+        "vortex-libs registry (<registry>/<user>/<lib>/lib.json|lib.toml).\n"
+        "Lookup order: --registry, $VORTEX_LIBS_DIR, config registry.path,\n"
+        "<project>/vortex-libs; a missing default is cloned from\n"
+        "$VORTEX_LIBS_URL, config registry.url, or the official repository.\n"
+        "Accepts `lib` or `user/lib` names.\n");
+    std::printf(
+        "\nconfig keys: registry.url, registry.path, cache.dir, publish.user,\n"
+        "publish.link, publish.author, publish.license (stored in "
+        "vtpm.json).\n");
 }
 
 // ==================== 依赖收集（Lib-O3） ====================
@@ -344,9 +362,38 @@ static bool collect_vmake_project(
 struct Manifest {
     std::string name;
     std::string version;
+    std::string description;
     std::vector<std::pair<std::string, std::string> >
         deps;  // name -> path or version
+    // Project-level settings (registry.url, registry.path, cache.dir,
+    // publish.user, ...). Stored as a flat "config" object in vtpm.json.
+    std::vector<std::pair<std::string, std::string> > config;
 };
+
+static std::string cfg_value(const Manifest& m, const std::string& key) {
+    for (const auto& kv : m.config)
+        if (kv.first == key) return kv.second;
+    return "";
+}
+
+static void cfg_set(Manifest& m, const std::string& key,
+                    const std::string& value) {
+    for (auto& kv : m.config)
+        if (kv.first == key) {
+            kv.second = value;
+            return;
+        }
+    m.config.push_back(std::make_pair(key, value));
+}
+
+static bool cfg_unset(Manifest& m, const std::string& key) {
+    for (size_t i = 0; i < m.config.size(); ++i)
+        if (m.config[i].first == key) {
+            m.config.erase(m.config.begin() + i);
+            return true;
+        }
+    return false;
+}
 
 static std::string basename_no_ext(const std::string& p) {
     std::string b = basename_of(p);
@@ -363,17 +410,46 @@ static std::string json_escape(const std::string& s) {
     return r;
 }
 
+static std::string json_unescape(const std::string& s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size()) {
+            char c = s[++i];
+            if (c == 'n')
+                r += '\n';
+            else if (c == 't')
+                r += '\t';
+            else if (c == 'r')
+                r += '\r';
+            else
+                r += c;
+        } else {
+            r += s[i];
+        }
+    }
+    return r;
+}
+
 static bool write_manifest(const std::string& dir, const Manifest& m) {
     std::ostringstream oss;
     oss << "{\n";
     oss << "  \"name\": \"" << json_escape(m.name) << "\",\n";
     oss << "  \"version\": \"" << json_escape(m.version) << "\",\n";
+    if (!m.description.empty())
+        oss << "  \"description\": \"" << json_escape(m.description) << "\",\n";
     oss << "  \"type\": \"library\",\n";
     oss << "  \"dependencies\": {\n";
     for (size_t i = 0; i < m.deps.size(); ++i) {
         oss << "    \"" << json_escape(m.deps[i].first) << "\": \""
             << json_escape(m.deps[i].second) << "\"";
         oss << (i + 1 < m.deps.size() ? ",\n" : "\n");
+    }
+    oss << "  },\n";
+    oss << "  \"config\": {\n";
+    for (size_t i = 0; i < m.config.size(); ++i) {
+        oss << "    \"" << json_escape(m.config[i].first) << "\": \""
+            << json_escape(m.config[i].second) << "\"";
+        oss << (i + 1 < m.config.size() ? ",\n" : "\n");
     }
     oss << "  }\n}\n";
     std::error_code ec;
@@ -403,16 +479,30 @@ static bool read_manifest(const std::string& dir, Manifest& m) {
         if (q1 == std::string::npos) return "";
         size_t q2 = s.find('"', q1 + 1);
         if (q2 == std::string::npos) return "";
-        return s.substr(q1 + 1, q2 - q1 - 1);
+        return json_unescape(s.substr(q1 + 1, q2 - q1 - 1));
     };
     m.name = find_str("name");
     m.version = find_str("version");
-    size_t dp = s.find("\"dependencies\"");
-    if (dp != std::string::npos) {
-        size_t open = s.find('{', dp);
-        size_t close = s.find('}', open);
-        if (open != std::string::npos && close != std::string::npos &&
-            close > open) {
+    m.description = find_str("description");
+    // Parse a flat `{ "k": "v", ... }` object under `key`.
+    auto parse_object =
+        [&](const char* key,
+            std::vector<std::pair<std::string, std::string> >& out) {
+            size_t dp = s.find(std::string("\"") + key + "\"");
+            if (dp == std::string::npos) return;
+            size_t open = s.find('{', dp);
+            if (open == std::string::npos) return;
+            int depth = 0;
+            size_t close = std::string::npos;
+            for (size_t i = open; i < s.size(); ++i) {
+                if (s[i] == '{')
+                    ++depth;
+                else if (s[i] == '}' && --depth == 0) {
+                    close = i;
+                    break;
+                }
+            }
+            if (close == std::string::npos || close <= open) return;
             std::string body = s.substr(open + 1, close - open - 1);
             size_t i = 0;
             while (true) {
@@ -424,13 +514,14 @@ static bool read_manifest(const std::string& dir, Manifest& m) {
                 if (v1 == std::string::npos) break;
                 size_t v2 = body.find('"', v1 + 1);
                 if (v2 == std::string::npos) break;
-                m.deps.push_back(
-                    std::make_pair(body.substr(k1 + 1, k2 - k1 - 1),
-                                   body.substr(v1 + 1, v2 - v1 - 1)));
+                out.push_back(std::make_pair(
+                    json_unescape(body.substr(k1 + 1, k2 - k1 - 1)),
+                    json_unescape(body.substr(v1 + 1, v2 - v1 - 1))));
                 i = v2 + 1;
             }
-        }
-    }
+        };
+    parse_object("dependencies", m.deps);
+    parse_object("config", m.config);
     return true;
 }
 
@@ -442,6 +533,413 @@ static bool copy_file(const std::string& from, const std::string& to) {
     if (!f) return false;
     std::fwrite(data.data(), 1, data.size(), f);
     std::fclose(f);
+    return true;
+}
+
+// ==================== 库注册表（vortex-libs） ====================
+// Layout: <registry>/<user>/<lib>/{LICENSE,lib.json|lib.toml}
+struct LibMeta {
+    std::string name;
+    std::string author;
+    std::string version;
+    std::string description;
+    std::string link;
+    std::string license;
+    std::string dir;  // registry entry directory
+};
+
+static std::string lower_str(const std::string& s) {
+    std::string r = s;
+    std::transform(r.begin(), r.end(), r.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    return r;
+}
+
+static std::string trim_str(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n\"'");
+    if (a == std::string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n,;");
+    return s.substr(a, b - a + 1);
+}
+
+// Read a string field from a minimal JSON document (`"Key": "value"`) or a
+// TOML manifest (`Key = "value"`). Both library manifests are flat.
+static std::string manifest_field(const std::string& text, const char* key) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t p = text.find(pat);
+    if (p != std::string::npos) {
+        size_t colon = text.find(':', p + pat.size());
+        if (colon != std::string::npos) {
+            size_t q1 = text.find('"', colon + 1);
+            if (q1 != std::string::npos) {
+                size_t q2 = text.find('"', q1 + 1);
+                if (q2 != std::string::npos)
+                    return json_unescape(text.substr(q1 + 1, q2 - q1 - 1));
+            }
+            size_t e = text.find_first_of(",}\n", colon + 1);
+            size_t len =
+                (e == std::string::npos) ? std::string::npos : e - colon - 1;
+            return trim_str(text.substr(colon + 1, len));
+        }
+    }
+    // TOML: key = "..."
+    size_t klen = std::strlen(key);
+    for (size_t pos = text.find(key); pos != std::string::npos;
+         pos = text.find(key, pos + klen)) {
+        if (pos > 0 && (std::isalnum((unsigned char)text[pos - 1]) ||
+                        text[pos - 1] == '_'))
+            continue;
+        size_t eq = text.find('=', pos + klen);
+        size_t nl = text.find('\n', pos);
+        if (eq == std::string::npos || (nl != std::string::npos && eq > nl))
+            continue;
+        size_t q1 = text.find('"', eq + 1);
+        if (q1 != std::string::npos) {
+            size_t q2 = text.find('"', q1 + 1);
+            if (q2 != std::string::npos)
+                return text.substr(q1 + 1, q2 - q1 - 1);
+        }
+        size_t e = (nl == std::string::npos) ? std::string::npos : nl;
+        return trim_str(text.substr(
+            eq + 1, (e == std::string::npos) ? std::string::npos : e - eq - 1));
+    }
+    return "";
+}
+
+static bool read_lib_meta(const std::string& dir, LibMeta& out) {
+    std::vector<unsigned char> raw;
+    std::string err;
+    std::string path = join_path(dir, "lib.json");
+    if (!vortex::pack::read_file(path, raw, err)) {
+        path = join_path(dir, "lib.toml");
+        if (!vortex::pack::read_file(path, raw, err)) return false;
+    }
+    std::string text(raw.begin(), raw.end());
+    out.dir = dir;
+    out.name = manifest_field(text, "Name");
+    out.author = manifest_field(text, "Author");
+    out.version = manifest_field(text, "Version");
+    out.description = manifest_field(text, "Description");
+    out.link = manifest_field(text, "Link");
+    out.license = manifest_field(text, "License");
+    if (out.name.empty()) out.name = basename_of(dir);
+    return true;
+}
+
+// Split a user-supplied library spec into path components. Accepts `lib`,
+// `user/lib` and `user\lib`.
+static std::vector<std::string> split_spec(const std::string& name) {
+    std::vector<std::string> parts;
+    std::string cur;
+    for (char c : name) {
+        if (c == '/' || c == '\\') {
+            if (!cur.empty()) parts.push_back(cur);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+    return parts;
+}
+
+static std::string find_child_ci(const std::string& dir,
+                                 const std::string& name) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) return "";
+    for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (e.is_directory(ec) &&
+            lower_str(e.path().filename().string()) == lower_str(name))
+            return e.path().string();
+    }
+    return "";
+}
+
+static bool find_in_registry(const std::string& registry,
+                             const std::string& name, LibMeta& out) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(registry, ec)) return false;
+
+    // Direct `user/lib` lookup: <registry>/<user>/<lib> (case-insensitive).
+    std::vector<std::string> parts = split_spec(name);
+    if (parts.size() == 2) {
+        std::string userDir = find_child_ci(registry, parts[0]);
+        if (!userDir.empty()) {
+            std::string libDir = find_child_ci(userDir, parts[1]);
+            if (!libDir.empty() && read_lib_meta(libDir, out)) return true;
+        }
+    }
+
+    for (auto& user : std::filesystem::directory_iterator(registry, ec)) {
+        if (ec || !user.is_directory()) continue;
+        std::string userName = user.path().filename().string();
+        for (auto& lib : std::filesystem::directory_iterator(user.path(), ec)) {
+            if (ec || !lib.is_directory()) continue;
+            LibMeta meta;
+            if (!read_lib_meta(lib.path().string(), meta)) continue;
+            std::string libName = basename_of(lib.path().string());
+            if (lower_str(meta.name) == lower_str(name) ||
+                lower_str(libName) == lower_str(name) ||
+                lower_str(userName + "/" + meta.name) == lower_str(name) ||
+                lower_str(userName + "/" + libName) == lower_str(name)) {
+                out = meta;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool looks_like_url(const std::string& s) {
+    return s.find("://") != std::string::npos || s.rfind("git@", 0) == 0;
+}
+
+static int run_command(const std::string& cmd) {
+    return std::system(cmd.c_str());
+}
+
+static std::string cache_root(const Manifest& m,
+                              const std::string& projectDir) {
+    std::string c = cfg_value(m, "cache.dir");
+    return c.empty() ? join_path(projectDir, "vt_modules/.cache") : c;
+}
+
+// Clone a registry unless it is already checked out at `dest`.
+static bool clone_repo(const std::string& url, const std::string& dest,
+                       bool shallow, std::string& err) {
+    std::error_code ec;
+    if (std::filesystem::exists(join_path(dest, ".git"), ec)) return true;
+    std::filesystem::create_directories(dest, ec);
+    std::printf("cloning %s -> %s\n", url.c_str(), dest.c_str());
+    std::string cmd = "git clone " + std::string(shallow ? "--depth 1 " : "") +
+                      "\"" + url + "\" \"" + dest + "\"";
+    if (run_command(cmd) != 0) {
+        // Leave no half-populated checkout behind: a later retry would
+        // otherwise fail with "destination path already exists".
+        std::filesystem::remove_all(dest, ec);
+        err = "git clone failed: " + url;
+        return false;
+    }
+    return true;
+}
+
+// Resolve where the registry lives.
+//   --registry > $VORTEX_LIBS_DIR > config registry.path >
+//   <project>/vortex-libs
+// An explicit URL must clone successfully; the default location falls back to
+// cloning $VORTEX_LIBS_URL (or config registry.url, or the official repo), and
+// only warns when that fails.
+static bool resolve_registry(const Manifest& m, const std::string& projectDir,
+                             const std::string& explicitValue, bool softFailure,
+                             std::string& registry, std::string& err) {
+    std::string value = explicitValue;
+    if (value.empty())
+        if (const char* env = std::getenv("VORTEX_LIBS_DIR")) value = env;
+    if (value.empty()) value = cfg_value(m, "registry.path");
+    bool isDefault = false;
+    if (value.empty()) {
+        value = join_path(projectDir, "vortex-libs");
+        isDefault = true;
+    }
+
+    if (looks_like_url(value)) {
+        std::string cache = join_path(cache_root(m, projectDir), "vortex-libs");
+        std::string cloneErr;
+        if (!clone_repo(value, cache, true, cloneErr)) {
+            err = cloneErr;
+            return false;
+        }
+        registry = cache;
+        return true;
+    }
+    if (isDefault && !is_directory(value)) {
+        std::string cache = join_path(cache_root(m, projectDir), "vortex-libs");
+        if (is_directory(cache)) {
+            registry = cache;
+            return true;
+        }
+        std::string url;
+        if (const char* env = std::getenv("VORTEX_LIBS_URL")) url = env;
+        if (url.empty()) url = cfg_value(m, "registry.url");
+        if (url.empty()) url = "https://github.com/i8donkey/vortex-libs";
+        std::string cloneErr;
+        if (clone_repo(url, cache, true, cloneErr)) {
+            registry = cache;
+            return true;
+        }
+        if (!softFailure) {
+            err = cloneErr;
+            return false;
+        }
+        std::fprintf(stderr,
+                     "warning: %s; only local packages can be installed\n",
+                     cloneErr.c_str());
+        registry = value;
+        return true;
+    }
+    registry = value;
+    return true;
+}
+
+// `git remote get-url origin` of a project directory (empty when absent).
+static std::string git_origin(const std::string& dir) {
+    std::string cmd = "git -C \"" + dir + "\" remote get-url origin";
+#ifdef _WIN32
+    cmd += " 2>NUL";
+#else
+    cmd += " 2>/dev/null";
+#endif
+    return trim_str(run_capture(cmd));
+}
+
+// Recursively collect *.vt under `root`, entry names relative to `root`.
+static void collect_vt_sources(
+    const std::string& root, const std::string& rel,
+    std::vector<std::pair<std::string, std::string> >& out) {
+    std::error_code ec;
+    for (auto& e :
+         std::filesystem::directory_iterator(join_path(root, rel), ec)) {
+        if (ec) return;
+        std::string nm = e.path().filename().string();
+        std::string childRel = rel.empty() ? nm : rel + "/" + nm;
+        if (e.is_directory(ec)) {
+            if (nm == ".git" || nm == "vt_modules" || nm == "build") continue;
+            collect_vt_sources(root, childRel, out);
+        } else if (lower_ext(nm) == ".vt") {
+            out.push_back(std::make_pair(e.path().string(), childRel));
+        }
+    }
+}
+
+// Build `<libName>.vtp` from the .vt tree at `srcRoot`:
+//   * every .vt keeps its relative entry name;
+//   * `main.vt` (or a single-file library) is also exposed as `<libName>.vt`,
+//     so `import <lib>; <lib>.func()` works;
+//   * the LICENSE from `licenseDir` is embedded when present.
+static bool package_library(const std::string& srcRoot,
+                            const std::string& libName,
+                            const std::string& outPath,
+                            const std::string& licenseDir, std::string& err) {
+    std::vector<std::pair<std::string, std::string> >
+        files;  // abs path, entry name
+    collect_vt_sources(srcRoot, "", files);
+    if (files.empty()) {
+        err = "library '" + libName + "' has no .vt sources under " + srcRoot;
+        return false;
+    }
+
+    std::vector<vortex::pack::Entry> entries;
+    std::set<std::string> names;
+    auto add = [&](const std::string& path, const std::string& name) -> bool {
+        if (!names.insert(name).second) return true;
+        std::vector<unsigned char> data;
+        std::string readErr;
+        if (!vortex::pack::read_file(path, data, readErr)) return false;
+        entries.push_back(vortex::pack::Entry{name, data});
+        return true;
+    };
+
+    bool hasMain = false;
+    for (auto& f : files)
+        if (f.second == "main.vt") hasMain = true;
+
+    for (auto& f : files) {
+        if (!add(f.first, f.second)) {
+            err = "cannot read " + f.first;
+            return false;
+        }
+    }
+    if (hasMain) {
+        for (auto& f : files)
+            if (f.second == "main.vt") add(f.first, libName + ".vt");
+    } else if (files.size() == 1) {
+        add(files[0].first, libName + ".vt");
+    }
+    for (const char* lname : {"LICENSE", "LICENSE.md", "LICENSE.txt"}) {
+        if (licenseDir.empty()) break;
+        std::string lp = join_path(licenseDir, lname);
+        if (file_exists(lp)) {
+            add(lp, lname);
+            break;
+        }
+    }
+
+    std::string writeErr;
+    if (!vortex::pack::write(outPath, entries, writeErr)) {
+        err = "cannot write " + outPath + ": " + writeErr;
+        return false;
+    }
+    return true;
+}
+
+static bool install_from_registry(const std::string& registry,
+                                  const std::string& libName,
+                                  const std::string& projectDir,
+                                  std::string& err) {
+    LibMeta meta;
+    if (!find_in_registry(registry, libName, meta)) {
+        err = "library '" + libName + "' not found in registry " + registry;
+        return false;
+    }
+
+    // Resolve the library source tree: local Link, the registry entry itself,
+    // or a git clone cached under vt_modules/.cache.
+    std::string srcRoot;
+    if (!meta.link.empty() && !looks_like_url(meta.link)) {
+        std::string local = meta.link;
+        if (is_directory(join_path(local, "src")))
+            local = join_path(local, "src");
+        if (!is_directory(local)) {
+            err = "Link for '" + meta.name +
+                  "' is not a local directory: " + meta.link;
+            return false;
+        }
+        srcRoot = local;
+    } else if (!meta.link.empty()) {
+        std::string cache =
+            join_path(join_path(projectDir, "vt_modules/.cache"), meta.name);
+        std::error_code ec;
+        bool needsClone =
+            !std::filesystem::exists(join_path(cache, ".git"), ec);
+        if (needsClone) {
+            std::filesystem::create_directories(
+                join_path(projectDir, "vt_modules/.cache"), ec);
+            std::printf("cloning %s -> %s\n", meta.link.c_str(), cache.c_str());
+            std::string cmd =
+                "git clone --depth 1 \"" + meta.link + "\" \"" + cache + "\"";
+            if (run_command(cmd) != 0) {
+                err = "git clone failed for " + meta.link;
+                return false;
+            }
+        }
+        srcRoot = is_directory(join_path(cache, "src"))
+                      ? join_path(cache, "src")
+                      : cache;
+    } else {
+        // No Link: the registry entry itself holds the sources.
+        srcRoot = is_directory(join_path(meta.dir, "src"))
+                      ? join_path(meta.dir, "src")
+                      : meta.dir;
+    }
+
+    std::vector<std::pair<std::string, std::string> >
+        files;  // abs path, entry name
+    collect_vt_sources(srcRoot, "", files);
+    if (files.empty()) {
+        err = "library '" + meta.name + "' has no .vt sources under " + srcRoot;
+        return false;
+    }
+
+    std::string mods = join_path(projectDir, "vt_modules");
+    std::error_code ec;
+    std::filesystem::create_directories(mods, ec);
+    std::string pkgPath = join_path(mods, meta.name + ".vtp");
+    if (!package_library(srcRoot, meta.name, pkgPath, meta.dir, err))
+        return false;
+    std::printf("installed %s %s -> %s\n", meta.name.c_str(),
+                meta.version.empty() ? "" : ("v" + meta.version).c_str(),
+                pkgPath.c_str());
     return true;
 }
 
@@ -718,43 +1216,306 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "install") {
-        std::string dir = argc >= 3 ? argv[2] : ".";
+        std::string dir = ".";
+        bool dirSet = false;
+        std::string registryArg;
+        std::vector<std::string> explicitLibs;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--registry" && i + 1 < argc) {
+                registryArg = argv[++i];
+            } else if (!dirSet && is_directory(a)) {
+                dir = a;
+                dirSet = true;
+            } else {
+                explicitLibs.push_back(a);
+            }
+        }
+
         Manifest m;
-        if (!read_manifest(dir, m)) {
-            std::fprintf(stderr, "no vtpm.json in %s\n", dir.c_str());
+        bool hasManifest = read_manifest(dir, m);
+
+        // Registry resolution (shared with `publish`): --registry > env >
+        // config registry.path > <project>/vortex-libs, with an automatic clone
+        // of $VORTEX_LIBS_URL/config registry.url when the default is missing.
+        std::string registry, regErr;
+        if (!resolve_registry(m, dir, registryArg, /*softFailure=*/true,
+                              registry, regErr)) {
+            std::fprintf(stderr, "cannot resolve registry: %s\n",
+                         regErr.c_str());
             return 1;
         }
+
+        if (!hasManifest && explicitLibs.empty()) {
+            std::fprintf(stderr,
+                         "no vtpm.json in %s (run `vtpm init`) and no library "
+                         "name given\n",
+                         dir.c_str());
+            return 1;
+        }
+
         std::string mods = join_path(dir, "vt_modules");
         std::error_code ec;
         std::filesystem::create_directories(mods, ec);
         int missing = 0;
-        for (auto& d : m.deps) {
+
+        auto install_one = [&](const std::string& name,
+                               const std::string& spec) {
+            // `user/lib` keeps the full name for the registry lookup, but local
+            // files use the leaf part.
+            std::string leaf = name;
+            size_t slash = name.find_last_of("/\\");
+            if (slash != std::string::npos) leaf = name.substr(slash + 1);
+
             std::string src;
-            // A dependency spec is either a path to a .vtp or a bare version.
-            if (file_exists(d.second))
-                src = d.second;
-            else {
-                std::string local = join_path(dir, d.first + ".vtp");
+            // 1) a local .vtp path recorded in the manifest
+            if (!spec.empty() && file_exists(spec))
+                src = spec;
+            else if (slash == std::string::npos) {
+                // 2) <project>/<name>.vtp
+                std::string local = join_path(dir, leaf + ".vtp");
                 if (file_exists(local)) src = local;
             }
-            if (src.empty()) {
+            if (!src.empty()) {
+                std::string dst = join_path(mods, leaf + ".vtp");
+                if (!copy_file(src, dst)) {
+                    std::fprintf(stderr, "cannot install %s -> %s\n",
+                                 src.c_str(), dst.c_str());
+                    ++missing;
+                    return;
+                }
+                std::printf("installed %s -> %s\n", leaf.c_str(), dst.c_str());
+                return;
+            }
+            // 3) the vortex-libs registry
+            std::string err;
+            if (!install_from_registry(registry, name, dir, err)) {
                 std::fprintf(stderr, "missing dependency: %s (%s)\n",
-                             d.first.c_str(), d.second.c_str());
+                             name.c_str(), err.c_str());
                 ++missing;
-                continue;
             }
-            std::string dst = join_path(mods, d.first + ".vtp");
-            if (!copy_file(src, dst)) {
-                std::fprintf(stderr, "cannot install %s -> %s\n", src.c_str(),
-                             dst.c_str());
-                ++missing;
-                continue;
-            }
-            std::printf("installed %s -> %s\n", d.first.c_str(), dst.c_str());
-        }
-        if (missing)
+        };
+
+        if (hasManifest)
+            for (auto& d : m.deps) install_one(d.first, d.second);
+        for (auto& name : explicitLibs) install_one(name, "");
+
+        if (missing) {
             std::fprintf(stderr, "%d dependence(s) not installed\n", missing);
+            if (!std::filesystem::is_directory(registry, ec))
+                std::fprintf(
+                    stderr,
+                    "hint: `vtpm install <user>/<lib>` reads the registry;\n"
+                    "  clone it manually: git clone "
+                    "https://github.com/i8donkey/vortex-libs\n"
+                    "  or pass --registry <dir>\n");
+        }
         return missing ? 1 : 0;
+    }
+
+    if (cmd == "config") {
+        std::vector<std::string> pos;
+        bool unset = false, list = false;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--unset")
+                unset = true;
+            else if (a == "--list" || a == "-l")
+                list = true;
+            else
+                pos.push_back(a);
+        }
+        Manifest m;
+        bool exists = read_manifest(".", m);
+        auto ensure_defaults = [&]() {
+            if (m.name.empty())
+                m.name = basename_of(std::filesystem::absolute(".").string());
+            if (m.version.empty()) m.version = "0.1.0";
+        };
+
+        if (list || pos.empty()) {
+            if (!exists || m.config.empty()) {
+                std::printf("(no config entries)\n");
+                return 0;
+            }
+            for (auto& kv : m.config)
+                std::printf("%s = %s\n", kv.first.c_str(), kv.second.c_str());
+            return 0;
+        }
+        if (unset) {
+            if (!exists) {
+                std::fprintf(stderr, "no vtpm.json in the current directory\n");
+                return 1;
+            }
+            bool removed = cfg_unset(m, pos[0]);
+            write_manifest(".", m);
+            std::printf(removed ? "unset %s\n" : "%s was not set\n",
+                        pos[0].c_str());
+            return removed ? 0 : 1;
+        }
+        if (pos.size() == 1) {
+            std::string v = exists ? cfg_value(m, pos[0]) : "";
+            if (v.empty()) {
+                std::fprintf(stderr, "%s is not set\n", pos[0].c_str());
+                return 1;
+            }
+            std::printf("%s\n", v.c_str());
+            return 0;
+        }
+        ensure_defaults();
+        cfg_set(m, pos[0], pos[1]);
+        if (!write_manifest(".", m)) {
+            std::fprintf(stderr, "cannot write vtpm.json\n");
+            return 1;
+        }
+        std::printf("%s = %s\n", pos[0].c_str(), pos[1].c_str());
+        return 0;
+    }
+
+    if (cmd == "publish") {
+        std::string dir = ".";
+        bool dirSet = false, push = true;
+        std::string registryArg, userArg, linkArg, versionArg;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--registry" && i + 1 < argc)
+                registryArg = argv[++i];
+            else if (a == "--user" && i + 1 < argc)
+                userArg = argv[++i];
+            else if (a == "--link" && i + 1 < argc)
+                linkArg = argv[++i];
+            else if (a == "--version" && i + 1 < argc)
+                versionArg = argv[++i];
+            else if (a == "--no-push")
+                push = false;
+            else if (!dirSet && is_directory(a)) {
+                dir = a;
+                dirSet = true;
+            } else {
+                std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
+                return 1;
+            }
+        }
+
+        Manifest m;
+        if (!read_manifest(dir, m)) {
+            std::fprintf(stderr, "no vtpm.json in %s (run `vtpm init` first)\n",
+                         dir.c_str());
+            return 1;
+        }
+        if (m.name.empty())
+            m.name = basename_of(std::filesystem::absolute(dir).string());
+        std::string version = versionArg.empty()
+                                  ? (m.version.empty() ? "0.1.0" : m.version)
+                                  : versionArg;
+        std::string user =
+            userArg.empty() ? cfg_value(m, "publish.user") : userArg;
+        if (user.empty()) {
+            std::fprintf(stderr,
+                         "publish: author is required (--user <name> or "
+                         "`vtpm config publish.user <name>`)\n");
+            return 1;
+        }
+        std::string link =
+            linkArg.empty() ? cfg_value(m, "publish.link") : linkArg;
+        if (link.empty()) link = git_origin(dir);
+        if (link.empty()) {
+            std::fprintf(
+                stderr,
+                "publish: Link is required (--link <git-url>, "
+                "`vtpm config publish.link <url>`, or a git origin remote)\n");
+            return 1;
+        }
+        std::string author = cfg_value(m, "publish.author");
+        if (author.empty()) author = user;
+        std::string license = cfg_value(m, "publish.license");
+        if (license.empty()) license = "MIT";
+
+        std::string registry, regErr;
+        if (!resolve_registry(m, dir, registryArg, /*softFailure=*/false,
+                              registry, regErr)) {
+            std::fprintf(stderr, "cannot resolve registry: %s\n",
+                         regErr.c_str());
+            return 1;
+        }
+
+        std::string entry = join_path(join_path(registry, user), m.name);
+        std::error_code ec;
+        std::filesystem::create_directories(entry, ec);
+
+        {
+            std::ostringstream js;
+            js << "{\n"
+               << "  \"Name\": \"" << json_escape(m.name) << "\",\n"
+               << "  \"Author\": \"" << json_escape(author) << "\",\n"
+               << "  \"Version\": \"" << json_escape(version) << "\",\n"
+               << "  \"Description\": \"" << json_escape(m.description)
+               << "\",\n"
+               << "  \"Link\": \"" << json_escape(link) << "\",\n"
+               << "  \"License\": \"" << json_escape(license) << "\"\n}\n";
+            std::string text = js.str();
+            std::string path = join_path(entry, "lib.json");
+            FILE* f = std::fopen(path.c_str(), "wb");
+            if (!f) {
+                std::fprintf(stderr, "cannot write %s\n", path.c_str());
+                return 1;
+            }
+            std::fwrite(text.data(), 1, text.size(), f);
+            std::fclose(f);
+        }
+        for (const char* lname : {"LICENSE", "LICENSE.md", "LICENSE.txt"}) {
+            std::string lp = join_path(dir, lname);
+            if (file_exists(lp)) {
+                copy_file(lp, join_path(entry, lname));
+                break;
+            }
+        }
+
+        // Also produce the distributable package for a release upload.
+        std::string srcRoot =
+            is_directory(join_path(dir, "src")) ? join_path(dir, "src") : dir;
+        std::string distDir = join_path(dir, "dist");
+        std::filesystem::create_directories(distDir, ec);
+        std::string pkgPath =
+            join_path(distDir, m.name + "-" + version + ".vtp");
+        std::string pkgErr;
+        if (package_library(srcRoot, m.name, pkgPath, dir, pkgErr))
+            std::printf("packed %s\n", pkgPath.c_str());
+        else
+            std::fprintf(stderr, "warning: cannot build package: %s\n",
+                         pkgErr.c_str());
+
+        std::printf("published %s/%s v%s -> %s\n", user.c_str(), m.name.c_str(),
+                    version.c_str(), entry.c_str());
+
+        if (push) {
+            if (!std::filesystem::exists(join_path(registry, ".git"), ec)) {
+                std::printf(
+                    "note: %s is not a git repository; the entry was written "
+                    "locally\n",
+                    registry.c_str());
+            } else {
+                run_command("git -C \"" + registry + "\" add \"" + user + "/" +
+                            m.name + "\"");
+                std::string msg =
+                    "publish " + user + "/" + m.name + " v" + version;
+#ifdef _WIN32
+                const char* quiet = " > NUL 2>&1";
+#else
+                const char* quiet = " > /dev/null 2>&1";
+#endif
+                run_command("git -C \"" + registry + "\" commit -m \"" + msg +
+                            "\"" + quiet);
+                if (run_command("git -C \"" + registry + "\" push") != 0) {
+                    std::fprintf(stderr,
+                                 "git push failed; the commit is kept in %s\n",
+                                 registry.c_str());
+                    return 1;
+                }
+                std::printf("pushed to %s\n", registry.c_str());
+            }
+        }
+        return 0;
     }
 
     usage(argv[0]);

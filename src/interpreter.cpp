@@ -1997,11 +1997,15 @@ ValuePtr Interpreter::build_module_from_source(
     const std::string& module, const std::string& src,
     const std::string& module_dir,
     std::vector<std::unique_ptr<Interpreter>>* keep,
-    std::unique_ptr<Interpreter>* single_holder) {
+    std::unique_ptr<Interpreter>* single_holder,
+    const std::string& package_archive) {
     auto sub = std::make_unique<Interpreter>();
     // Nested imports resolve relative to the module that declares them, so a
     // module pulled in by another module finds its own sibling modules.
     sub->set_module_path(module_dir.empty() ? module_base_ : module_dir);
+    // Modules packaged in a .vtp resolve their own imports against that
+    // archive.
+    sub->package_archive_ = package_archive;
 
     // 解析并持久保命在 sub 中（否则函数 def 指针悬空）
     vortex::Lexer lexer(src);
@@ -2106,7 +2110,7 @@ ValuePtr Interpreter::try_load_package_module(const std::string& module) {
             if (src.empty() || src.back() != '\n') src.push_back('\n');
             rep[base] =
                 build_module_from_source(module + "." + base, src, module_base_,
-                                         &package_subs_, nullptr);
+                                         &package_subs_, nullptr, path);
             any = true;
         }
         if (!any) return nullptr;
@@ -2124,6 +2128,24 @@ ValuePtr Interpreter::load_user_module(const std::string& module) {
     }
     if (auto cached = std_modules_.find(module); cached != std_modules_.end())
         return cached->second;
+
+    // Running inside a packaged library: sibling modules live in the same .vtp,
+    // so look there before touching the filesystem.
+    if (!package_archive_.empty()) {
+        std::vector<unsigned char> entry;
+        std::string packErr;
+        if (pack::read_entry(package_archive_, module + ".vt", entry,
+                             packErr)) {
+            std::string src(entry.begin(), entry.end());
+            if (src.empty() || src.back() != '\n') src.push_back('\n');
+            std::unique_ptr<Interpreter> sub;
+            auto mod = build_module_from_source(
+                module, src, module_base_, nullptr, &sub, package_archive_);
+            user_modules_[module] = std::move(sub);
+            return mod;
+        }
+    }
+
     // Package namespace (`pkg.vtp` containing a.vt, b.vt, ...)
     if (ValuePtr pkg = try_load_package_module(module)) return pkg;
 
@@ -2132,12 +2154,17 @@ ValuePtr Interpreter::load_user_module(const std::string& module) {
         throw RuntimeError("Unknown module: '" + module + "' (" + err + ")");
 
     std::string dir = module_base_;
+    bool fromArchive = false;
     if (!foundPath.empty()) {
         size_t slash = foundPath.find_last_of("/\\");
         dir = (slash == std::string::npos) ? "." : foundPath.substr(0, slash);
+        std::string ext =
+            foundPath.size() > 4 ? foundPath.substr(foundPath.size() - 4) : "";
+        fromArchive = (ext == ".vtp");
     }
     std::unique_ptr<Interpreter> sub;
-    auto mod = build_module_from_source(module, src, dir, nullptr, &sub);
+    auto mod = build_module_from_source(module, src, dir, nullptr, &sub,
+                                        fromArchive ? foundPath : "");
     user_modules_[module] = std::move(sub);
     return mod;
 }

@@ -1928,6 +1928,10 @@ struct Interp {
         for (const fs::path& p : t.vtModuleDirs) search.push_back(p);
         search.push_back(t.srcDir);
         search.push_back(sourceDir);
+        // Packages installed by `vtpm install` live in <project>/vt_modules;
+        // both the interpreter and vtcc resolve imports from there.
+        search.push_back(t.srcDir / "vt_modules");
+        search.push_back(sourceDir / "vt_modules");
 
         entry = t.sources.empty() ? fs::path() : t.sources.front();
         if (!t.vtMain.empty()) {
@@ -1967,6 +1971,8 @@ struct Interp {
             queue.pop_back();
             std::string key = src.lexically_normal().string();
             if (!visited.insert(key).second) continue;
+            // A packaged .vtp is binary: ship it as-is, do not scan its text.
+            if (toLower(src.extension().string()) == ".vtp") continue;
             std::ifstream in(src, std::ios::binary);
             if (!in)
                 throw FatalError("cannot read vortex source '" + src.string() +

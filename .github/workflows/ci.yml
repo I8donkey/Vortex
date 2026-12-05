@@ -46,10 +46,15 @@ permissions:
 env:
   CI: true
   VERSION: ${{ inputs.version }}
+# A newer run of the same ref supersedes an older one instead of queueing.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   prepare:
     name: Prepare matrix
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
     steps:
@@ -70,6 +75,7 @@ jobs:
     name: Build & test on ${{ matrix.os }}
     needs: prepare
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -78,28 +84,45 @@ jobs:
         uses: actions/checkout@v4
 
       # ---------------- dependencies ----------------
-      - name: Install deps (Linux)
+      # Editor (Qt/SDL) is only built when a release is requested, so plain
+      # test runs skip the heavy Qt download/compile entirely.
+      - name: Install base deps (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake ninja-build \
-            qt6-base-dev liblzma-dev libsqlite3-dev zlib1g-dev \
-            libgl1-mesa-dev libglew-dev libglu1-mesa-dev \
-            libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
-            libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
+        uses: awalsh128/cache-apt-pkgs-action@latest
+        with:
+          packages: build-essential cmake ninja-build ccache liblzma-dev libsqlite3-dev zlib1g-dev
+          version: 1.0
+      - name: Install editor deps (Linux)
+        if: runner.os == 'Linux' && inputs.create_release
+        uses: awalsh128/cache-apt-pkgs-action@latest
+        with:
+          packages: qt6-base-dev libgl1-mesa-dev libglew-dev libglu1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
+          version: 1.1
       - name: Install LLVM (Linux)
         if: runner.os == 'Linux' && inputs.with_llvm
-        run: sudo apt-get install -y llvm-dev libclang-dev clang lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-dev libclang-dev clang lld
 
+      - name: Cache Homebrew downloads (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-brew-${{ inputs.create_release }}
+          restore-keys: ${{ runner.os }}-brew-
       - name: Install deps (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install qt@6 xz sqlite glew sdl2 sdl2_image sdl2_mixer sdl2_ttf ninja coreutils
-          QT_PREFIX=$(brew --prefix qt@6)
-          XZ_PREFIX=$(brew --prefix xz)
-          SQLITE_PREFIX=$(brew --prefix sqlite)
-          echo "CMAKE_PREFIX_PATH=$QT_PREFIX:$XZ_PREFIX:$SQLITE_PREFIX" >> "$GITHUB_ENV"
+          PACKAGES="xz sqlite ninja coreutils ccache"
+          PREFIXES=""
+          if [ "${{ inputs.create_release }}" = "true" ]; then
+            PACKAGES="$PACKAGES qt@6 glew sdl2 sdl2_image sdl2_mixer sdl2_ttf"
+            PREFIXES="$(brew --prefix qt@6):"
+          fi
+          brew install --quiet $PACKAGES
+          PREFIXES="$PREFIXES$(brew --prefix xz):$(brew --prefix sqlite)"
+          echo "CMAKE_PREFIX_PATH=$PREFIXES" >> "$GITHUB_ENV"
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Install LLVM (macOS)
         if: runner.os == 'macOS' && inputs.with_llvm
@@ -112,20 +135,27 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          update: true
+          # A full `update` costs several minutes; the pinned packages are
+          # installed directly instead.
+          update: false
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt6-base
             mingw-w64-x86_64-xz
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-glew
-            mingw-w64-x86_64-SDL2
-            mingw-w64-x86_64-SDL2_image
-            mingw-w64-x86_64-SDL2_mixer
-            mingw-w64-x86_64-SDL2_ttf
+      - name: Install editor deps (Windows)
+        if: runner.os == 'Windows' && inputs.create_release
+        shell: msys2 {0}
+        run: >-
+          pacman -S --noconfirm --needed
+          mingw-w64-x86_64-qt6-base
+          mingw-w64-x86_64-glew
+          mingw-w64-x86_64-SDL2
+          mingw-w64-x86_64-SDL2_image
+          mingw-w64-x86_64-SDL2_mixer
+          mingw-w64-x86_64-SDL2_ttf
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows' && inputs.with_llvm
         shell: msys2 {0}
@@ -134,6 +164,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: echo "CMAKE_PREFIX_PATH=/mingw64" >> "$GITHUB_ENV"
+
+      - name: ccache (Unix)
+        if: runner.os != 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.os }}-${{ inputs.with_llvm }}
+          max-size: 1G
 
       # ---------------- compile ----------------
       - name: Configure (Unix)
@@ -145,9 +182,11 @@ jobs:
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
             -DVORTEX_WITH_LLVM=${{ inputs.with_llvm }} \
-            -DVORTEX_BUILD_EDITOR=ON \
+            -DVORTEX_BUILD_EDITOR=${{ inputs.create_release }} \
             $LLVM_EXTRA \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
@@ -163,7 +202,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DVORTEX_USE_CPM=OFF \
             -DVORTEX_WITH_LLVM=${{ inputs.with_llvm }} \
-            -DVORTEX_BUILD_EDITOR=ON \
+            -DVORTEX_BUILD_EDITOR=${{ inputs.create_release }} \
             $LLVM_EXTRA \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
@@ -171,10 +210,14 @@ jobs:
       - name: Build (Unix)
         if: runner.os != 'Windows'
         shell: bash
+        # 240s ceiling: a cold/queued build that exceeds it fails fast instead of
+        # stalling the job. Warm ccache builds finish well within this.
+        timeout-minutes: 4
         run: cmake --build build --config Release --parallel
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
+        timeout-minutes: 4
         run: |
           cmake --build build --config Release --parallel || {
             echo "=== Build failed. Searching for target files ==="
@@ -214,12 +257,13 @@ jobs:
           cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
 
           WINDEPLOYQT=$(command -v windeployqt || command -v windeployqt6 || true)
+          # Only the editor needs Qt deployment; running it per executable is slow.
+          if [ -n "$WINDEPLOYQT" ] && [ -f staged/vortex/vortex_editor.exe ]; then
+            "$WINDEPLOYQT" staged/vortex/vortex_editor.exe --no-translations --compiler-runtime || true
+          fi
           for target in staged/vortex staged/vmake bin; do
             while read -r exe; do
               [ -f "$exe" ] || continue
-              if [ -n "$WINDEPLOYQT" ]; then
-                "$WINDEPLOYQT" "$exe" --no-translations --compiler-runtime || true
-              fi
               while read -r dll; do
                 if [ -f "$dll" ]; then cp -f "$dll" "$target/" 2>/dev/null || true; fi
               done < <(ldd "$exe" 2>/dev/null | awk '{print $3}' | grep '^/mingw64/bin/' || true)
@@ -310,6 +354,7 @@ jobs:
           name: test-report-${{ matrix.os }}
           path: tests/report-*.xml
           if-no-files-found: warn
+          compression-level: 9
       - name: Write job summary
         if: always()
         shell: bash
@@ -329,22 +374,17 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ---------------- package (always, regardless of test outcome) ----------------
-      - name: Upload vortex artifact
+      # One artifact per OS (staged/vortex + staged/vmake) keeps the transfer
+      # count down; the release job splits it into the two zips.
+      - name: Upload staged artifacts
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vortex-${{ matrix.os }}
-          path: staged/vortex/
+          name: staged-${{ matrix.os }}
+          path: staged/
           if-no-files-found: warn
           overwrite: true
-      - name: Upload vmake artifact
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: vmake-${{ matrix.os }}
-          path: staged/vmake/
-          if-no-files-found: warn
-          overwrite: true
+          compression-level: 1
 
   release:
     name: Release with test report
@@ -352,6 +392,7 @@ jobs:
     # Runs even when some tests failed; skipped only if the user disabled it.
     if: ${{ always() && inputs.create_release }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       models: read
@@ -372,11 +413,11 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for d in */; do
-            name="${d%/}"
-            case "$name" in
-              vortex-*|vmake-*) zip -r "${name}.zip" "$name" ;;
-            esac
+          for d in staged-*/; do
+            os="${d#staged-}"
+            os="${os%/}"
+            ( cd "$d" && zip -qr "../../vortex-$os.zip" vortex ) || true
+            ( cd "$d" && zip -qr "../../vmake-$os.zip" vmake ) || true
           done
           REPORT_DIRS=$(ls -d test-report-* 2>/dev/null || true)
           if [ -n "$REPORT_DIRS" ]; then

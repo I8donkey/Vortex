@@ -100,7 +100,10 @@ vtpm list <pkg.vtp>
 vtpm extract <pkg.vtp> [-o dir]
 vtpm init [dir] [--name <name>]
 vtpm add <name-or-path> [--version <v>]
-vtpm install [dir]
+vtpm install [dir] [--registry <dir|url>] [<lib|user/lib> ...]
+vtpm config [--list] [<key> [<value>]] | --unset <key>
+vtpm publish [dir] [--registry <dir|url>] [--user <name>]
+             [--link <git-url>] [--version <v>] [--no-push]
 ```
 
 - `pack`: bundle one or more `.vt` files into a compressed `.vtp`. A single `.vt` packed as `-o name.vtp` gets entry `name.vt`; several files keep their own names (a library package).
@@ -108,6 +111,72 @@ vtpm install [dir]
 - `init`: write a package manifest `vtpm.json` (`name`, `version`, `dependencies`).
 - `add`: record a dependency in `vtpm.json` (a local `.vtp`/`.vt` path is stored as-is, otherwise the version).
 - `install`: copy dependencies into `vt_modules/`, where `import` also looks.
+- `config`: read/write project settings (the `config` object of `vtpm.json`).
+- `publish`: generate a registry entry for the current library and (by default) commit/push it.
+
+**Installing from the vortex-libs registry.** `install` accepts `lib` or `user/lib` (case-insensitive). Each dependency is resolved in order:
+
+1. the local path recorded in `vtpm.json`, or `<name>.vtp` in the project;
+2. the vortex-libs registry: `<registry>/<user>/<lib>/lib.json|lib.toml`.
+
+Registry lookup: `--registry <dir|url>` → `$VORTEX_LIBS_DIR` → config `registry.path` → `<project>/vortex-libs`.
+
+- An explicit URL must clone successfully (exit 1 otherwise) into `vt_modules/.cache/vortex-libs` (reused when it already has `.git`).
+- When the default location is missing, the registry is cloned from `$VORTEX_LIBS_URL` → config `registry.url` → `https://github.com/i8donkey/vortex-libs`; a clone failure only warns, so local `.vtp` files still work.
+
+```sh
+git clone https://github.com/i8donkey/vortex-libs
+vtpm install                      # install every dependency from vtpm.json
+vtpm install mylib                # install one library
+vtpm install alice/mylib          # with an explicit author
+vtpm install --registry ../vortex-libs mylib
+```
+
+**Settings (`vtpm config`).** Values live in the `config` object of `vtpm.json` and can override the registry, cache and publish metadata:
+
+```sh
+vtpm config registry.url https://mirror.example/vortex-libs.git
+vtpm config registry.path ../vortex-libs
+vtpm config cache.dir .cache/vtpm
+vtpm config publish.user alice
+vtpm config --list
+vtpm config registry.path            # read
+vtpm config --unset registry.path
+```
+
+Keys: `registry.url`, `registry.path`, `cache.dir`, `publish.user`, `publish.link`, `publish.author`, `publish.license`.
+
+**Publishing (`vtpm publish`).**
+
+```sh
+vtpm publish
+vtpm publish --user alice --link https://github.com/alice/mylib.git
+vtpm publish --registry ../vortex-libs --no-push
+```
+
+- Uses `name`/`version`/`description` from `vtpm.json`; `--user`/`publish.user` is required and `--link`/`publish.link` (or the project's `git remote origin`) becomes `Link`.
+- Writes `<registry>/<user>/<name>/{lib.json,LICENSE}` and also builds `dist/<name>-<version>.vtp` for release uploads.
+- For a git registry the entry is committed and pushed by default; `--no-push` keeps it local.
+
+Library manifest (`lib.json`; `lib.toml` uses `Name = "..."` lines):
+
+```json
+{
+  "Name": "mylib",
+  "Author": "alice",
+  "Version": "1.0.0",
+  "Description": "demo library",
+  "Link": "https://github.com/alice/mylib.git",
+  "License": "MIT"
+}
+```
+
+- A git `Link` is shallow-cloned and cached under `cache.dir` (default `vt_modules/.cache/`); a local directory is used in place; an empty `Link` uses `src/` inside the registry entry.
+- The result is `vt_modules/<name>.vtp`, built from the library's `src/*.vt` (relative paths preserved).
+- When the library has `src/main.vt`, an extra `<name>.vt` alias is added, so `import mylib; mylib.func()` works; imports inside `main.vt` are resolved within the same `.vtp`.
+- Several `.vt` files without `main.vt` become a namespace: `import mylib; mylib.<file>.func()`.
+- A missing dependency exits non-zero and suggests cloning the registry or passing `--registry`.
+- `vt_modules/` is searched by the interpreter, `vtcc` and `vmake`, so a vmake `.vt` target can `import mylib;` directly.
 
 **Library packages and namespaces.** A `.vtp` built from several `.vt` files is directly importable as a namespace:
 

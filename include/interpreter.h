@@ -131,6 +131,10 @@ class Interpreter {
     // A .vtp package used as a namespace (`import pkg` -> pkg.a.f()) keeps one
     // interpreter per contained .vt module, so their globals/AST stay alive.
     std::vector<std::unique_ptr<Interpreter>> package_subs_;
+    // Set when this interpreter runs a module that lives inside a .vtp archive:
+    // further `import`s are resolved against the same archive first, so sibling
+    // modules of a packaged library can import each other.
+    std::string package_archive_;
 
     std::string module_base_;  // import 用户模块的搜索根（脚本目录 > cwd）
 
@@ -155,7 +159,8 @@ class Interpreter {
         const std::string& module, const std::string& src,
         const std::string& module_dir,
         std::vector<std::unique_ptr<Interpreter>>* keep,
-        std::unique_ptr<Interpreter>* single_holder);
+        std::unique_ptr<Interpreter>* single_holder,
+        const std::string& package_archive = "");
 
     // push/pop scope
     struct ScopeGuard {
