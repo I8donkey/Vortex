@@ -56,6 +56,29 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Emits the selected platforms as a matrix. A job-level `if` cannot read the
+  # `matrix` context (it is evaluated before the matrix is expanded), so the
+  # enable flags are folded into the JSON here instead.
+  prepare:
+    name: Prepare matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Build matrix JSON
+        id: matrix
+        shell: bash
+        run: |
+          ALL='[
+            {"os":"ubuntu-latest","cc":"gcc","cxx":"g++","generator":"Unix Makefiles","target":"linux","host":"linux","enabled":"${{ inputs.build_linux }}"},
+            {"os":"windows-latest","cc":"gcc","cxx":"g++","generator":"Ninja","target":"windows","host":"windows","enabled":"${{ inputs.build_windows }}"},
+            {"os":"macos-latest","cc":"clang","cxx":"clang++","generator":"Unix Makefiles","target":"macos","host":"mac","enabled":"${{ inputs.build_macos }}"}
+          ]'
+          MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"]=="true"]}))')
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "selected matrix: $MATRIX"
+
   vscode-extension:
     name: Publish VS Code extension
     # Every pipeline run ships the extension too (unless explicitly disabled).
@@ -68,30 +91,12 @@ jobs:
 
   build:
     name: Build & test on ${{ matrix.os }}
-    # Matrix entries carry the per-platform switch, so no extra "prepare" job
-    # has to spin up a runner just to serialise JSON.
-    if: ${{ matrix.enabled }}
+    needs: prepare
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            cc: gcc
-            cxx: g++
-            generator: Unix Makefiles
-            enabled: ${{ inputs.build_linux }}
-          - os: windows-latest
-            cc: gcc
-            cxx: g++
-            generator: Ninja
-            enabled: ${{ inputs.build_windows }}
-          - os: macos-latest
-            cc: clang
-            cxx: clang++
-            generator: Unix Makefiles
-            enabled: ${{ inputs.build_macos }}
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -571,27 +576,14 @@ jobs:
   # plain zip release, hence the job-level continue-on-error.
   installer:
     name: Installer on ${{ matrix.os }}
-    needs: build
-    if: ${{ !cancelled() && inputs.create_release && matrix.enabled }}
+    needs: [prepare, build]
+    if: ${{ !cancelled() && inputs.create_release }}
     continue-on-error: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: linux
-            host: linux
-            enabled: ${{ inputs.build_linux }}
-          - os: windows-latest
-            target: windows
-            host: windows
-            enabled: ${{ inputs.build_windows }}
-          - os: macos-latest
-            target: macos
-            host: mac
-            enabled: ${{ inputs.build_macos }}
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
