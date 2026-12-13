@@ -241,7 +241,7 @@ jobs:
           }
 
       - name: Stage binaries (Unix)
-        if: runner.os == 'Linux'
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p bin staged/vortex staged/vmake
@@ -255,6 +255,13 @@ jobs:
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
           cp -R vmake/examples/. staged/vmake/examples/ 2>/dev/null || true
+          # Fail loudly instead of uploading an empty artifact: a missing
+          # binary here silently drops this platform from the release.
+          if [ ! -x staged/vortex/vortex ]; then
+            echo "ERROR: staged/vortex/vortex is missing; the build output was not staged."
+            ls -la build/bin 2>/dev/null || true
+            exit 1
+          fi
           if [ "${{ runner.os }}" = "macOS" ]; then
             # Qt loads platform/style plugins at runtime, outside otool's
             # direct dependency graph. Ship a proper .app in addition to the
@@ -497,8 +504,10 @@ jobs:
           for d in staged-*/; do
             os="${d#staged-}"
             os="${os%/}"
-            ( cd "$d" && zip -qr "../../vortex-$os.zip" vortex ) || true
-            ( cd "$d" && zip -qr "../../vmake-$os.zip" vmake ) || true
+            # Archives must land in dist/ (one level up from the staged dir),
+            # because the release step only uploads dist/*.
+            ( cd "$d" && zip -qr "../vortex-$os.zip" vortex ) || true
+            ( cd "$d" && zip -qr "../vmake-$os.zip" vmake ) || true
           done
           shopt -s nullglob
           report_dirs=(test-report-*)
@@ -630,7 +639,11 @@ jobs:
           name: Vortex ${{ inputs.version }}
           draft: false
           prerelease: false
+          # Re-running the same version must replace the assets instead of
+          # failing, so a fixed pipeline can repair an existing release.
+          overwrite_files: true
           body_path: release_notes.md
           files: |
             dist/*.zip
+            dist/vscode-extension/*.vsix
             test_summary.md
