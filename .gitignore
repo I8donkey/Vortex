@@ -1,4 +1,5 @@
 build/
+build-*/
 build_ninja/
 build_mingw/
 build_vmake/
@@ -49,4 +50,14 @@ Testing/
 
 #发布产物
 releases/
-vscode-vortex/
+dist/
+vscode-vortex/node_modules/
+vscode-vortex/*.vsix
+
+# 本地构建/验证日志与临时目录
+/build-*.log
+/test-*.log
+/.github/scripts/__pycache__/
+
+# 手动下载的 CI 发布产物
+/*-latest/

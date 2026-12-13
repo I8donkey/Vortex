@@ -26,6 +26,14 @@ typedef struct VStr {
     char data[1];  // 内联数据(含结尾 \0)
 } VStr;
 
+// Byte sequence (bin): raw bytes stored in a contiguous buffer.
+typedef struct VBin {
+    VObject hdr;
+    long long len;
+    long long cap;
+    unsigned char* data;
+} VBin;
+
 // 创建 str：拷贝 cstr（cstr 可为 NULL，视为空串）
 VStr* vor_str_from_cstr(const char* s);
 // 创建 str：由字节指针 + 长度
@@ -40,11 +48,54 @@ const char* vor_str_cstr(VStr* s);
 int vor_str_cmp(const VStr* a, const VStr* b);
 // 整型/浮点 -> str（供 print/cast）
 VStr* vor_i64_to_str(long long v);
+VStr* vor_u64_to_str(unsigned long long v);
 VStr* vor_double_to_str(double v);
 VStr* vor_bool_to_str(int b);
+// Character conversions: char is one raw byte, unichar is UTF-8 encoded.
+VStr* vor_char_to_str(long long c);
+VStr* vor_unichar_to_str(long long c);
+void vor_print_char(long long c);
+void vor_print_unichar(long long c);
+// Print an optional prompt, read one stdin line without its line ending.
+VStr* vor_input(VStr* prompt);
+// Format a scalar with the subset of format specs shared with the
+// interpreter: X/x hexadecimal and .Nf fixed precision.
+VStr* vor_format_i64(long long v, VStr* spec);
+VStr* vor_format_u64(unsigned long long v, VStr* spec);
+VStr* vor_format_f64(double v, VStr* spec);
+VStr* vor_format_str(VStr* v, VStr* spec);
 // str -> 标量（解析失败时抛异常，供 int()/float() 转换）
 long long vor_cast_i64(VStr* s);
+unsigned long long vor_cast_u64(VStr* s);
+// Unsigned floor division / modulo (division by zero raises the same
+// ZeroDivisionError as the signed variants).
+unsigned long long vor_floordiv_u64(unsigned long long a,
+                                    unsigned long long b);
+unsigned long long vor_mod_u64(unsigned long long a, unsigned long long b);
 double vor_cast_f64(VStr* s);
+
+// ========== bin（字节序列） ==========
+VBin* vor_bin_new(void);
+VBin* vor_bin_from_bytes(const unsigned char* data, long long len);
+VBin* vor_bin_from_str(VStr* s);
+VBin* vor_bin_from_i64(long long v);
+long long vor_bin_len(VBin* b);
+long long vor_bin_get(VBin* b, long long idx);
+void vor_bin_set(VBin* b, long long idx, long long value);
+void vor_bin_append(VBin* b, long long value, long long pos);
+void vor_bin_append_bin(VBin* b, VBin* other, long long pos);
+void vor_bin_erase(VBin* b, long long left, long long right_inclusive);
+long long vor_bin_find(VBin* b, VBin* pattern);
+long long vor_bin_count(VBin* b, VBin* pattern);
+void vor_bin_replace_range(VBin* b, long long left, long long right,
+                           VBin* replacement);
+void vor_bin_replace_all(VBin* b, VBin* old_pattern, VBin* replacement);
+VBin* vor_bin_slice(VBin* b, long long start, long long end);
+VStr* vor_bin_hex(VBin* b);
+VStr* vor_bin_decode(VBin* b);
+VBin* vor_bin_copy(VBin* b);
+int vor_bin_eq(VBin* a, VBin* b);
+VBin* vor_bin_concat(VBin* a, VBin* b);
 
 // ========== 异常（P3 try/catch，setjmp/longjmp） ==========
 // codegen 在 try 入口对本地 jmp_buf 回调 setjmp 后调用 push 注册；
@@ -95,9 +146,21 @@ typedef struct VList {
 VList* vor_list_new(void);
 // 打印 int 列表，形如 [1, 2, 3]
 void vor_print_int_list(VList* l);
+void vor_print_char_list(VList* l);
+void vor_print_str_list(VList* l);
+void vor_print_float_list(VList* l);
+// String conversions used by str()/format() on containers.
+VStr* vor_list_to_str(const VList* l, int elem_type);
+struct VPair;
+struct VTuple;
+VStr* vor_pair_to_str(const VPair* p, int first_type, int second_type);
+VStr* vor_tuple_to_str(const VTuple* t, long long type_mask, int arity);
 void vor_list_push(VList* l, long long e);
 void vor_list_set(VList* l, int idx, long long e);
 long long vor_list_get(const VList* l, int idx);
+// Checked reads used by subscript expressions (raise IndexError).
+long long vor_list_get_checked(const VList* l, long long idx);
+VStr* vor_list_get_str_checked(const VList* l, long long idx);
 VStr* vor_list_get_str(const VList* l, int idx);
 void* vor_list_get_strlist(
     const VList* l,
@@ -106,9 +169,56 @@ int vor_list_len(const VList* l);
 long long vor_list_sum(const VList* l);
 long long vor_list_prod(const VList* l);
 void vor_list_sort(VList* l, long long reverse);
+// Mutation/search primitives shared by the interpreter-compatible methods.
+// Indices are clamped to the valid range; erase uses an inclusive end while
+// slice uses an exclusive end, matching the language semantics.
+void vor_list_insert(VList* l, long long idx, long long e);
+void vor_list_insert_repeat(VList* l, long long idx, long long e,
+                            long long count);
+void vor_list_erase(VList* l, long long lo, long long hi_inclusive);
+// Replace [lo, hi_inclusive] with the elements of src.
+void vor_list_replace_range(VList* l, long long lo, long long hi_inclusive,
+                            const VList* src);
+// Replace every occurrence of old_value with new_value (int elements).
+long long vor_list_replace_value(VList* l, long long old_value,
+                                 long long new_value);
+long long vor_list_replace_value_str(VList* l, const VStr* old_value,
+                                    VStr* new_value);
+long long vor_list_replace_value_float(VList* l, double old_value,
+                                       double new_value);
+// Shuffle the half-open range [lo, hi) using the runtime RNG.
+void vor_list_shuffle_range(VList* l, long long lo, long long hi);
+void vor_list_clear(VList* l);
+void vor_list_reverse(VList* l);
+long long vor_list_find(const VList* l, long long e);
+long long vor_list_count(const VList* l, long long e);
+long long vor_list_remove(VList* l, long long e);
+VList* vor_list_slice(const VList* l, long long lo, long long hi_exclusive);
+VList* vor_list_copy(const VList* l);
+long long vor_list_sum_range(const VList* l, long long lo, long long hi);
+long long vor_list_sum_float_as_int_range(const VList* l, long long lo,
+                                          long long hi);
+double vor_list_mean_int_range(const VList* l, long long lo, long long hi);
+double vor_list_mean_float_range(const VList* l, long long lo, long long hi);
+// String-element searches compare decoded text rather than pointer bits.
+long long vor_list_find_str(const VList* l, const VStr* e);
+long long vor_list_count_str(const VList* l, const VStr* e);
+long long vor_list_remove_str(VList* l, const VStr* e);
+long long vor_list_find_float(const VList* l, double e);
+long long vor_list_count_float(const VList* l, double e);
+long long vor_list_remove_float(VList* l, double e);
+// Build an integer sequence; a zero step raises RuntimeError.
+VList* vor_range_i64(long long start, long long end, long long step);
+// Stack/queue accessors; empty containers raise RuntimeError.
+long long vor_stack_pop(VList* s);
+long long vor_stack_top(const VList* s);
+long long vor_queue_pop(VList* q);
+long long vor_queue_front(const VList* q);
+long long vor_queue_back(const VList* q);
 
 // ========== 字典（引用计数，线性数组）==========
 // key/value 各支持 int 或 str 两种形式。
+typedef struct VPair VPair;
 #define VK_INT 0
 #define VK_STR 1
 typedef struct VDictEntry {
@@ -139,14 +249,55 @@ long long vor_dict_get_str(VDict* d, VStr* key);
 // 取值（str value）；未命中返回 NULL
 VStr* vor_dict_get_int_vstr(VDict* d, long long key);
 VStr* vor_dict_get_str_vstr(VDict* d, VStr* key);
+// Subscript variants that raise on a missing key.
+long long vor_dict_get_int_checked(VDict* d, long long key);
+long long vor_dict_get_str_checked(VDict* d, VStr* key);
+VStr* vor_dict_get_int_vstr_checked(VDict* d, long long key);
+VStr* vor_dict_get_str_vstr_checked(VDict* d, VStr* key);
 // 包含判断
 int vor_dict_contains_int(VDict* d, long long key);
 int vor_dict_contains_str(VDict* d, VStr* key);
+// Mutation helpers used by dict methods.
+int vor_dict_erase_int(VDict* d, long long key);
+int vor_dict_erase_str(VDict* d, VStr* key);
+// pop removes and returns the value; a missing key throws when has_default=0.
+long long vor_dict_pop_int(VDict* d, long long key, int has_default,
+                           long long def);
+long long vor_dict_pop_str(VDict* d, VStr* key, int has_default,
+                           long long def);
+VStr* vor_dict_pop_int_vstr(VDict* d, long long key, int has_default,
+                            VStr* def);
+VStr* vor_dict_pop_str_vstr(VDict* d, VStr* key, int has_default, VStr* def);
+long long vor_dict_setdefault_int_int(VDict* d, long long key,
+                                      long long def);
+long long vor_dict_setdefault_str_int(VDict* d, VStr* key, long long def);
+VStr* vor_dict_setdefault_int_vstr(VDict* d, long long key, VStr* def);
+VStr* vor_dict_setdefault_str_vstr(VDict* d, VStr* key, VStr* def);
+// Key/value/item extraction. Homogeneous typed helpers return freshly built
+// lists; item slots are boxed VPair pointers. Order is insertion order.
+VList* vor_dict_keys_int(const VDict* d);
+VList* vor_dict_keys_str(const VDict* d);
+VList* vor_dict_values_int(const VDict* d);
+VList* vor_dict_values_str(const VDict* d);
+VList* vor_dict_items(const VDict* d, int key_str, int value_str);
+VPair* vor_dict_popitem(VDict* d);
+void vor_dict_clear(VDict* d);
+VDict* vor_dict_copy(const VDict* d);
+void vor_dict_update(VDict* dst, const VDict* src);
+// Build a dict from a key list with a shared default value.
+VDict* vor_dict_fromkeys_int(const VList* keys, long long def);
+VDict* vor_dict_fromkeys_str(const VList* keys, VStr* def);
+// Build a dict from a list of (key, value) pairs/tuples.
+VDict* vor_dict_from_pairs(const VList* items, int key_str, int value_str);
 // int-key 遍历（for-in 用）
 int vor_dict_int_key_count(const VDict* d);
+int vor_dict_str_key_count(const VDict* d);
 long long vor_dict_int_key_at(const VDict* d, int j);
+// Iterate string keys by ordinal among string-key entries.
+VStr* vor_dict_str_key_at(const VDict* d, int j);
 // 打印 dict，形如 {k: v, k2: v2}（格式与解释器对齐）
 void vor_print_dict(VDict* d);
+VStr* vor_dict_to_str(const VDict* d);
 
 // ========== 集合（复用 VList 布局 + 去重，元素 int）==========
 void vor_set_add(VList* s, long long e);
@@ -155,6 +306,20 @@ int vor_set_len(const VList* s);
 void vor_set_remove(VList* s, long long e);
 VList* vor_set_from_list(const VList* l);  // 去重拷贝为集合
 void vor_print_set(const VList* s);        // 打印 {1, 2, 3}（与解释器对齐）
+// Ordered-set queries and algebra. All return freshly allocated sets.
+long long vor_set_min(const VList* s);
+long long vor_set_max(const VList* s);
+long long vor_set_lower_bound(const VList* s, long long e);
+long long vor_set_upper_bound(const VList* s, long long e);
+long long vor_set_count(const VList* s, long long e);
+VList* vor_set_copy(const VList* s);
+VList* vor_set_union(const VList* a, const VList* b);
+VList* vor_set_intersection(const VList* a, const VList* b);
+VList* vor_set_difference(const VList* a, const VList* b);
+VList* vor_set_symmetric_difference(const VList* a, const VList* b);
+int vor_set_is_subset(const VList* a, const VList* b);
+int vor_set_is_superset(const VList* a, const VList* b);
+int vor_set_is_disjoint(const VList* a, const VList* b);
 
 // ========== 序对 pair (a, b) ==========
 typedef struct VPair {
@@ -165,7 +330,16 @@ typedef struct VPair {
 VPair* vor_pair_new(long long a, long long b);
 long long vor_pair_first(const VPair* p);
 long long vor_pair_second(const VPair* p);
+void vor_pair_swap(VPair* a, VPair* b);
 void vor_print_pair(const VPair* p);
+// Typed pair printing: type codes 0=int, 1=str, 2=float.
+void vor_print_pair_typed(const VPair* p, int first_type, int second_type);
+void vor_print_pair_list(const VList* l, int first_type, int second_type);
+// List of tuples; type_mask carries two bits per field (0=int,1=str,2=float).
+void vor_print_tuple_list(const VList* l, long long type_mask, int arity);
+// Zip equally indexed elements of homogeneous/string column lists into a
+// list of VTuple pointers.
+VList* vor_zip_lists(VList** columns, long long ncols);
 
 // ========== 元组 tuple (a, b, ...) ==========
 typedef struct VTuple {
@@ -178,7 +352,9 @@ VTuple* vor_tuple_new(int n);
 VTuple* vor_tuple_from_list(const VList* l);
 void vor_tuple_set(VTuple* t, int idx, long long e);
 long long vor_tuple_at(const VTuple* t, long long idx);
+long long vor_tuple_at_checked(const VTuple* t, long long idx);
 int vor_tuple_len(const VTuple* t);
+void vor_tuple_swap(VTuple* a, VTuple* b);
 void vor_print_tuple(const VTuple* t);
 
 // ========== class / 实例（单继承，字段按名索引）==========
@@ -204,7 +380,10 @@ void vor_obj_release(void* obj);
 
 // ========== 打印（输出到 stdout，格式与解释器对齐）==========
 void vor_print_str(VStr* s);
+// bin is written to stdout as raw bytes, without escaping.
+void vor_print_bin(VBin* b);
 void vor_print_i64(long long v);
+void vor_print_u64(unsigned long long v);
 void vor_print_double(double v);
 void vor_print_bool(int b);
 void vor_print_newline(void);
@@ -389,6 +568,18 @@ VStr* vor_json_stringify_str(VStr* s);
 VStr* vor_json_stringify_int(long long v);
 VStr* vor_json_stringify_float(double v);
 VStr* vor_json_stringify_bool(int b);
+// Recursive parse/stringify. parse returns a canonical JSON text value
+// (object/array/scalar); stringify serializes supported container handles.
+VStr* vor_json_parse(VStr* s);
+VStr* vor_json_stringify(VStr* s);
+VStr* vor_json_stringify_list(VList* l);
+// kind codes per element: 0=int/bool, 1=str, 2=float, 3=null.
+VStr* vor_json_stringify_list_typed(VList* l, const unsigned char* kinds,
+                                    long long n);
+VStr* vor_json_stringify_dict(VDict* d);
+VStr* vor_json_get_path(VStr* s, VStr* key);
+int vor_json_is_null(VStr* s);
+int vor_json_eq(VStr* a, VStr* b);
 
 // ========== base64 模块转发 ==========
 VStr* vor_base64_encode(VStr* s);
@@ -408,6 +599,7 @@ VStr* vor_csv_quote(VStr* f, VStr* sep);
 long long vor_csv_count_fields(VStr* line, VStr* sep);
 VStr* vor_csv_field_at(VStr* line, long long index, VStr* sep);
 VList* vor_csv_parse_row(VStr* line, VStr* sep);
+VStr* vor_csv_parse_line(VStr* line, VStr* sep);
 
 // ========== hash 模块转发（md5 / sha1 / sha256，输出小写十六进制） ==========
 VStr* vor_hash_md5(VStr* s);
@@ -429,8 +621,17 @@ long long vor_str_find(VStr* s, VStr* sub);
 long long vor_str_rfind(VStr* s, VStr* sub);
 long long vor_str_count(VStr* s, VStr* sub);
 VStr* vor_str_replace(VStr* s, VStr* a, VStr* b);
+// In-place-style string edits. They return the updated string object; the
+// compiler stores the result back into the receiver's variable slot.
+VStr* vor_str_insert(VStr* s, VStr* text, long long pos);
+VStr* vor_str_insert_char(VStr* s, long long ch, long long count,
+                          long long pos);
+VStr* vor_str_erase_range(VStr* s, long long left, long long right_inclusive);
+VStr* vor_str_replace_range(VStr* s, long long left, long long right,
+                            VStr* replacement);
 VStr* vor_str_slice(VStr* s, long long start, long long end);
 long long vor_str_char_at(VStr* s, long long i);
+VStr* vor_str_set_char(VStr* s, long long i, long long ch);
 VStr* vor_str_repeat(VStr* s, long long n);
 VStr* vor_str_pad_left(VStr* s, long long w, long long pad);
 VStr* vor_str_pad_right(VStr* s, long long w, long long pad);
@@ -481,6 +682,8 @@ VList* vor_rng_sample(const VList* pop, long long k);
 // 线程句柄与互斥锁/原子均为不透明指针，句柄生命周期归运行时管理。
 void* vor_thread_run(void (*fn)(void));  // 启动线程执行无参函数
 void vor_thread_join(void* h);           // 等待线程结束
+void vor_thread_detach(void* h);         // 分离线程
+VStr* vor_thread_id(void);               // 当前线程 ID 文本
 void vor_thread_yield(void);
 void vor_thread_sleep(long long ms);
 long long vor_thread_hardware(void);
@@ -492,10 +695,16 @@ void* vor_thread_atomic(long long v);
 long long vor_thread_atomic_get(void* a);
 void vor_thread_atomic_set(void* a, long long v);
 long long vor_thread_atomic_add(void* a, long long v);
+int vor_thread_atomic_cas(void* a, long long expected, long long desired);
 // 通道（int 负载子集）与线程池（P4）
 void* vor_thread_channel(long long cap);
 void vor_thread_channel_send(void* h, long long v);
 long long vor_thread_channel_recv(void* h);
+void* vor_thread_channel_try_recv(void* h);
+long long vor_optional_get(void* o);
+VStr* vor_optional_to_str(void* o);
+void vor_optional_print(void* o);
+void* vor_optional_from_i64(long long v);
 void vor_thread_channel_close(void* h);
 long long vor_thread_channel_len(void* h);
 void* vor_thread_pool(long long n);

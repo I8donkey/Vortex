@@ -1,0 +1,37 @@
+# Spec-covered container methods: bounds queries, fromkeys, to_list,
+# pair/tuple swap and typed element access.
+set st = {1, 3, 5, 7};
+print(st.lower_bound(4));
+print(st.lower_bound(5));
+print(st.upper_bound(5));
+print(st.upper_bound(6));
+
+dict fk = dict.fromkeys([1, 2, 3], 0);
+print(fk.len());
+print(fk.get(2));
+dict ds = dict.fromkeys(["a", "b"], "x");
+print(ds.get_str("a"));
+print(ds.get_str("b"));
+
+object chars = "abc".to_list();
+print(chars);
+print(chars.len());
+print(chars[0]);
+
+pair<int, str> p = {42, "hello"};
+pair<int, str> q = {7, "world"};
+print(p.first, p.second);
+p.swap(q);
+print(p.first, p.second);
+print(q.first, q.second);
+
+tuple<int, str, float> t = {10, "hi", 2.5};
+print(t.get(0));
+print(t.get(1));
+print(t.get(2));
+print(t.len());
+tuple<int, str, float> t2 = {20, "yo", 3.5};
+t.swap(t2);
+print(t.get(0), t.get(1));
+print(t2.get(0), t2.get(1));
+print("done");

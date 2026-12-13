@@ -48,4 +48,8 @@ print(r3[0]);
 print(r3[1]);
 print(r3[2]);
 
+# parse_line: decode quoted fields and emit canonical CSV.
+print(csv.parse_line("a,b,c"));
+print(csv.parse_line("hello,\"x, y\",\"say \"\"hi\"\"\""));
+print(csv.parse_line("a;\"b;c\"", ";"));
 print("done");

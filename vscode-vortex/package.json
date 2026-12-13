@@ -2,9 +2,18 @@
   "name": "vortex-language",
   "displayName": "Vortex",
   "description": "Vortex language support: syntax highlighting, snippets, and run/compile commands.",
-  "version": "0.1.0",
+  "version": "0.2.6",
   "publisher": "vortex-lang",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/I8donkey/Vortex.git"
+  },
+  "bugs": {
+    "url": "https://github.com/I8donkey/Vortex/issues"
+  },
+  "homepage": "https://github.com/I8donkey/Vortex#readme",
+  "icon": "icon.png",
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -20,7 +29,9 @@
   "activationEvents": [
     "onLanguage:vortex",
     "onCommand:vortex.runFile",
-    "onCommand:vortex.compileFile"
+    "onCommand:vortex.compileFile",
+    "onCommand:vortex.vmakeConfigure",
+    "onCommand:vortex.vmakeBuild"
   ],
   "contributes": {
     "languages": [
@@ -34,6 +45,13 @@
           ".vt"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "vmake",
+        "aliases": ["vmake", "Vmake"],
+        "filenames": ["VmakeLists.txt"],
+        "extensions": [".vmake"],
+        "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
@@ -41,6 +59,11 @@
         "language": "vortex",
         "scopeName": "source.vortex",
         "path": "./syntaxes/vortex.tmLanguage.json"
+      },
+      {
+        "language": "vmake",
+        "scopeName": "source.vmake",
+        "path": "./syntaxes/vmake.tmLanguage.json"
       }
     ],
     "snippets": [
@@ -59,6 +82,16 @@
         "command": "vortex.compileFile",
         "title": "Vortex: Compile File",
         "icon": "$(gear)"
+      },
+      {
+        "command": "vortex.vmakeConfigure",
+        "title": "Vortex: vmake Configure Project",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "vortex.vmakeBuild",
+        "title": "Vortex: vmake Build Project",
+        "icon": "$(package)"
       }
     ],
     "menus": {
@@ -77,6 +110,14 @@
         {
           "command": "vortex.compileFile",
           "when": "resourceLangId == vortex"
+        },
+        {
+          "command": "vortex.vmakeConfigure",
+          "when": "resourceLangId == vmake || workspaceContains:VmakeLists.txt"
+        },
+        {
+          "command": "vortex.vmakeBuild",
+          "when": "resourceLangId == vmake || workspaceContains:VmakeLists.txt"
         }
       ]
     },
@@ -117,6 +158,21 @@
           "type": "boolean",
           "default": false,
           "description": "Run the produced executable automatically after a successful compile command."
+        },
+        "vortex.vmakePath": {
+          "type": "string",
+          "default": "vmake",
+          "description": "Path to the vmake executable (or a command on PATH)."
+        },
+        "vortex.vmakeBuildDir": {
+          "type": "string",
+          "default": "build",
+          "description": "vmake build directory, relative to the workspace root."
+        },
+        "vortex.vmakeJobs": {
+          "type": "number",
+          "default": 0,
+          "description": "Parallel build jobs passed to vmake; 0 omits -j."
         }
       }
     }

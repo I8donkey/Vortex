@@ -1,0 +1,37 @@
+# Default arguments for free functions, methods and constructors.
+int offset = 10;
+
+def add(a, b = 5) { return a + b; }
+print(add(2));
+print(add(2, 7));
+
+def greeting(name, prefix = "hello") { return prefix + ":" + name; }
+print(greeting("bob"));
+print(greeting("bob", "hi"));
+
+def scaled(x, factor = 2.5) { return x * factor; }
+print(scaled(4));
+print(scaled(4, 3.0));
+
+def with_global(x = offset) { return x + 1; }
+print(with_global());
+print(with_global(20));
+
+class Box {
+    int value;
+    def init(self, v = 9) { self.value = v; }
+    def get(self, prefix = "v") { return prefix + ":" + str(self.value); }
+}
+
+Box a = Box();
+print(a.value);
+print(a.get());
+print(a.get("item"));
+Box b = Box(12);
+print(b.value);
+print(b.get("n"));
+
+object add_lambda = lambda(x, y = 5) { return x + y; };
+print(add_lambda(2));
+print(add_lambda(2, 8));
+print("done");

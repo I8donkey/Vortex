@@ -1,0 +1,15 @@
+# Lambda calls preserve non-integer return types and parameter conversions.
+object greet = lambda(name) { return "hi:" + name; };
+str message = greet("bob");
+print(message);
+print(greet("ann"));
+
+object scale = lambda(x, factor = 2.5) { return x * factor; };
+float result = scale(4);
+print(result);
+print(scale(4, 3.0));
+
+object choose = lambda(flag) { if (flag) { return "yes"; } return "no"; };
+print(choose(true));
+print(choose(false));
+print("done");

@@ -1,0 +1,20 @@
+pair<int, str> make_p(int n) {
+    return pair<int, str>(n, "p");
+}
+tuple<int, str, float> make_t(int n) {
+    return tuple<int, str, float>(n, "t", 1.5);
+}
+str use_p(pair<int, str> p) {
+    return p.second;
+}
+int use_t(tuple<int, str, float> t) {
+    return t.get(0);
+}
+pair<int, str> p = make_p(3);
+print(p.first, p.second);
+print(use_p(p));
+tuple<int, str, float> t = make_t(4);
+print(t.get(0), t.get(1), t.get(2));
+print(use_t(t));
+print(make_p(5).second);
+print("done");

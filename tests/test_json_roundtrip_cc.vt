@@ -1,0 +1,28 @@
+# Recursive JSON parse/stringify and nested member access.
+import json;
+
+object j = json.parse("{\"name\":\"Alice\",\"age\":30,\"tags\":[\"a\",\"b\"],\"nested\":{\"x\":true},\"nil\":null}");
+print(json.get(j, "name"));
+print(json.get(j, "age"));
+print(json.get(j, "tags"));
+print(json.get(j, "nested"));
+print(json.get(json.get(j, "nested"), "x"));
+print(json.valid(json.stringify(j)));
+
+object arr = json.parse("[1,\"two\",false,null,[3,4],{\"k\":\"v\"}]");
+print(json.stringify(arr));
+print(json.parse_int("12"));
+
+list a = [1, 2, 3];
+print(json.stringify(a));
+print(json.stringify([1, "x", true, None, 2.5]));
+str s = "ab";
+print(json.stringify(s));
+dict d = {"b": 2, "a": 1};
+print(json.valid(json.stringify(d)));
+print(json.get(json.stringify(d), "a"));
+print(json.stringify(json.parse("[1,2,3]")));
+print(json.parse("123"));
+print(json.parse("true"));
+print(json.parse("null") == None);
+print("done");

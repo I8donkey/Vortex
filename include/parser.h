@@ -48,6 +48,7 @@ class Parser {
     StmtPtr parse_match();
     StmtPtr parse_class();
     StmtPtr parse_del();
+    StmtPtr parse_global_decl();
     StmtPtr parse_operator_decl();
     StmtPtr parse_function_def();
     // <返回类型> name(形参){体} / auto name(形参){体}（auto

@@ -1,0 +1,24 @@
+# Builtin formatting shared by the interpreter and native compiler.
+print(format(42, "X"));
+print(format(42, "x"));
+print(format(255, "X"));
+print(format(3.14159, ".2f"));
+print(format(3, ".2f"));
+print(format(2.71828, ".3f"));
+print(format(42, "d"));
+print(format("ab", "X"));
+print(format(42));
+print(str(None));
+print(format(None));
+
+class IA { int x; }
+class IB(IA) { }
+IA ia = IA();
+IB ib = IB();
+print(isinstance(1, "int"));
+print(isinstance(1.5, "double"));
+print(isinstance("x", "str"));
+print(isinstance(ia, "IA"));
+print(isinstance(ib, "IA"));
+print(isinstance(ia, "IB"));
+print("done");

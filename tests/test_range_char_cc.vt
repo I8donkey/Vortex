@@ -1,0 +1,26 @@
+# range() and character values behave identically in both backends.
+print(range(1, 5));
+print(range(5, 0, -2));
+int s = 0;
+for (i in range(1, 5)) { s = s + i; }
+print(s);
+for (i in range(2, 5)) { print(i); }
+
+print('A');
+print(char(66));
+print(unichar(67));
+print(unichar(20013));
+print(str('Z') + "!");
+print(int('Z'));
+char c = 'Q';
+print(c);
+print(type('A'));
+print(type(unichar(1)));
+print(bool(""));
+print(bool("x"));
+print(bool([]));
+print(bool([0]));
+print(bool({}));
+print(bool(0));
+print(bool(2));
+print("done");

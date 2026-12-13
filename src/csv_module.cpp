@@ -146,9 +146,17 @@ void register_csv_module(
         return Value::make_str(csv_quote(a[0]->to_string(), sep));
     });
 
-    // 解析一行返回紧凑逗号分隔（同 to_line 可复切），编译端友好
-    add("parse_line", 1, 2,
-        [&](const ValueVec& a) { return Value::make_str(a[0]->to_string()); });
+    // Parse one row and serialize it canonically with the selected separator.
+    add("parse_line", 1, 2, [&](const ValueVec& a) {
+        char sep = sep_at(1, a);
+        auto fields = csv_split(a[0]->to_string(), sep);
+        std::string out;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            if (i) out += sep;
+            out += csv_quote(fields[i], sep);
+        }
+        return Value::make_str(out);
+    });
 
     std_modules["csv"] = mod;
 }

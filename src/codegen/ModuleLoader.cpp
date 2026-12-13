@@ -191,6 +191,12 @@ static void mangle_stmt(Stmt* s, const std::set<std::string>& top,
             for (auto& t : d->targets) mangle_expr_ptr(t, top, mod);
             break;
         }
+        case StmtKind::GlobalDecl: {
+            auto* g = static_cast<GlobalDeclStmt*>(s);
+            for (auto& name : g->names)
+                if (top.count(name)) name = mod + "." + name;
+            break;
+        }
         case StmtKind::FunctionDef: {
             auto* f = static_cast<FunctionDefStmt*>(s);
             if (top_level && top.count(f->name)) f->name = mod + "." + f->name;

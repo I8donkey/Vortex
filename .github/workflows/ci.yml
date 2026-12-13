@@ -40,6 +40,11 @@ on:
         required: false
         default: true
         type: boolean
+      publish_extension:
+        description: 'Publish the VS Code extension to the Marketplace on every run (needs the VSCE_PAT secret)'
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
   checks: write
@@ -54,7 +59,7 @@ jobs:
   prepare:
     name: Prepare matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 1
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
     steps:
@@ -71,11 +76,21 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "selected matrix: $MATRIX"
 
+  vscode-extension:
+    name: Publish VS Code extension
+    # Every pipeline run ships the extension too (unless explicitly disabled).
+    # The reusable workflow also runs on pushes that touch vscode-vortex/.
+    if: ${{ !cancelled() && inputs.publish_extension }}
+    uses: ./.github/workflows/vscode-extension.yml
+    with:
+      publish: true
+    secrets: inherit
+
   build:
     name: Build & test on ${{ matrix.os }}
     needs: prepare
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -114,13 +129,13 @@ jobs:
       - name: Install deps (macOS)
         if: runner.os == 'macOS'
         run: |
-          PACKAGES="xz sqlite ninja coreutils ccache"
+          PACKAGES=(xz sqlite ninja coreutils ccache)
           PREFIXES=""
           if [ "${{ inputs.create_release }}" = "true" ]; then
-            PACKAGES="$PACKAGES qt@6 glew sdl2 sdl2_image sdl2_mixer sdl2_ttf"
+            PACKAGES+=(qt@6 glew sdl2 sdl2_image sdl2_mixer sdl2_ttf)
             PREFIXES="$(brew --prefix qt@6):"
           fi
-          brew install --quiet $PACKAGES
+          brew install --quiet "${PACKAGES[@]}"
           PREFIXES="$PREFIXES$(brew --prefix xz):$(brew --prefix sqlite)"
           echo "CMAKE_PREFIX_PATH=$PREFIXES" >> "$GITHUB_ENV"
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
@@ -212,12 +227,12 @@ jobs:
         shell: bash
         # 240s ceiling: a cold/queued build that exceeds it fails fast instead of
         # stalling the job. Warm ccache builds finish well within this.
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: cmake --build build --config Release --parallel
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           cmake --build build --config Release --parallel || {
             echo "=== Build failed. Searching for target files ==="
@@ -239,7 +254,71 @@ jobs:
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vortex/ 2>/dev/null || true
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
-          cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
+          cp -R vmake/examples/. staged/vmake/examples/ 2>/dev/null || true
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Qt loads platform/style plugins at runtime, outside otool's
+            # direct dependency graph. Ship a proper .app in addition to the
+            # plain command-line binaries so vortex_editor can start on a
+            # clean Mac.
+            if [ -f staged/vortex/vortex_editor ]; then
+              MACDEPLOYQT=$(command -v macdeployqt || true)
+              if [ -z "$MACDEPLOYQT" ]; then
+                QT_PREFIX=$(brew --prefix qt@6 2>/dev/null || true)
+                [ -n "$QT_PREFIX" ] && MACDEPLOYQT="$QT_PREFIX/bin/macdeployqt"
+              fi
+              if [ -n "$MACDEPLOYQT" ] && [ -x "$MACDEPLOYQT" ]; then
+                APP=staged/vortex/Vortex.app
+                APP_VERSION="${VERSION#v}"
+                [ -n "$APP_VERSION" ] || APP_VERSION="0.0.0"
+                mkdir -p "$APP/Contents/MacOS"
+                cp staged/vortex/vortex_editor "$APP/Contents/MacOS/vortex_editor"
+                cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Vortex</string>
+            <key>CFBundleDisplayName</key><string>Vortex</string>
+            <key>CFBundleIdentifier</key><string>com.vortex-lang.editor</string>
+            <key>CFBundleVersion</key><string>$APP_VERSION</string>
+            <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleExecutable</key><string>vortex_editor</string>
+          </dict></plist>
+          PLIST
+                "$MACDEPLOYQT" "$APP" -verbose=1 || \
+                  echo "WARNING: macdeployqt failed; Vortex.app may lack Qt plugins"
+                plutil -lint "$APP/Contents/Info.plist" || true
+              else
+                echo "WARNING: macdeployqt not found; skipping Vortex.app"
+              fi
+            fi
+            # Homebrew dylibs use absolute install names; bundle and rewrite
+            # them so the downloaded archive runs on a clean Mac.
+            python3 .github/scripts/deploy_macos.py staged/vortex \
+              vortex vortex_editor vtcc vtpm || true
+            if [ -d staged/vortex/Vortex.app ]; then
+              python3 .github/scripts/deploy_macos.py \
+                staged/vortex/Vortex.app/Contents/MacOS vortex_editor || true
+              codesign --force --deep --sign - staged/vortex/Vortex.app || \
+                echo "WARNING: ad-hoc app signing failed"
+              codesign --verify --deep --strict staged/vortex/Vortex.app || \
+                echo "WARNING: Vortex.app signature verification failed"
+            fi
+            python3 .github/scripts/deploy_macos.py staged/vmake vmake || true
+            # Verify the staged archive, not just build/bin. A process launch
+            # catches missing dylibs that otool listings alone cannot prove.
+            for exe in staged/vortex/vortex staged/vortex/vtpm staged/vmake/vmake; do
+              [ -x "$exe" ] || continue
+              echo "--- $exe dependencies ---"
+              otool -L "$exe" | head -20
+              echo "--- $exe launch check ---"
+              "$exe" --help >/dev/null 2>&1 || "$exe" -h >/dev/null 2>&1 || {
+                echo "ERROR: $exe failed to launch from the staged archive"
+                "$exe" --help || true
+                exit 1
+              }
+            done
+          fi
           ls -la staged/vortex staged/vmake || true
       - name: Stage binaries (Windows)
         if: always()
@@ -254,7 +333,7 @@ jobs:
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vortex/ 2>/dev/null || true
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
-          cp -r vmake/examples/* staged/vmake/examples/ 2>/dev/null || true
+          cp -R vmake/examples/. staged/vmake/examples/ 2>/dev/null || true
 
           WINDEPLOYQT=$(command -v windeployqt || command -v windeployqt6 || true)
           # Only the editor needs Qt deployment; running it per executable is slow.
@@ -359,7 +438,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          REPORT=$(ls tests/report-*.xml 2>/dev/null | head -1 || true)
+          shopt -s nullglob
+          reports=(tests/report-*.xml)
+          REPORT="${reports[0]:-}"
           PY=$(command -v python3 || command -v python || true)
           {
             echo "### Vortex tests — ${{ runner.os }}"
@@ -392,7 +473,7 @@ jobs:
     # Runs even when some tests failed; skipped only if the user disabled it.
     if: ${{ always() && inputs.create_release }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 6
     permissions:
       contents: write
       models: read
@@ -419,9 +500,10 @@ jobs:
             ( cd "$d" && zip -qr "../../vortex-$os.zip" vortex ) || true
             ( cd "$d" && zip -qr "../../vmake-$os.zip" vmake ) || true
           done
-          REPORT_DIRS=$(ls -d test-report-* 2>/dev/null || true)
-          if [ -n "$REPORT_DIRS" ]; then
-            zip -r test-reports.zip $REPORT_DIRS
+          shopt -s nullglob
+          report_dirs=(test-report-*)
+          if [ ${#report_dirs[@]} -gt 0 ]; then
+            zip -r test-reports.zip "${report_dirs[@]}"
           fi
           ls -la
 
@@ -443,10 +525,12 @@ jobs:
           fi
           [ -n "$LOG" ] || LOG="(no commits since previous release)"
           LOG="${LOG:0:10000}"
-          printf 'prev_tag=%s\n' "$PREV_TAG" >> "$GITHUB_OUTPUT"
-          printf 'commit_log<<__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
-          printf '%s\n' "$LOG" >> "$GITHUB_OUTPUT"
-          printf '__GH_AW_EOF__\n' >> "$GITHUB_OUTPUT"
+          {
+            printf 'prev_tag=%s\n' "$PREV_TAG"
+            printf 'commit_log<<__GH_AW_EOF__\n'
+            printf '%s\n' "$LOG"
+            printf '__GH_AW_EOF__\n'
+          } >> "$GITHUB_OUTPUT"
 
       - name: Summarize test results
         id: tests

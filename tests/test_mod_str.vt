@@ -1,0 +1,11 @@
+# test_mod_str.vt - cross-module calls passing/returning strings (vtcc regression)
+import test_strmod;
+
+print(test_strmod.greet("world"));
+print(test_strmod.shout("vt"));
+print(test_strmod.join3("a", "b", "c"));
+
+def echo(x) { return x; }
+print(echo("forward"));
+def later(x) { return echo(x) + "-ok"; }
+print(later("chain"));

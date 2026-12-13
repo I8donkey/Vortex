@@ -1,0 +1,6 @@
+int counter = 3;
+def bump() {
+    global counter;
+    counter += 2;
+}
+def value() { return counter; }

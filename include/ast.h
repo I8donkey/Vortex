@@ -241,6 +241,7 @@ enum class StmtKind {
     Continue,
     Return,
     Del,
+    GlobalDecl,
     FunctionDef,
     Import,
     TryCatch,
@@ -405,11 +406,18 @@ struct DelStmt : Stmt {
     DelStmt() : Stmt(StmtKind::Del) {}
 };
 
+// global name[, ...]：在函数内把名字直接绑定到模块全局环境。
+struct GlobalDeclStmt : Stmt {
+    std::vector<std::string> names;
+    GlobalDeclStmt() : Stmt(StmtKind::GlobalDecl) {}
+};
+
 // 函数定义：def name(...){...} / <返回类型> name(...){...} / auto
 // name(...){...}
 struct FunctionDefStmt : Stmt {
     std::string name;
     std::string ret_type;  // 声明的返回类型名；空或 "auto" = 自动推导
+    TypeSpecPtr ret_type_spec;  // full generic return type, when declared
     std::vector<ParamDeclPtr> params;
     std::unique_ptr<BlockStmt> body;
     FunctionDefStmt() : Stmt(StmtKind::FunctionDef) {}

@@ -1,0 +1,12 @@
+# test_strmod.vt - string-typed module helpers used by test_mod_str
+def greet(name) {
+    return "hello " + name;
+}
+
+def shout(name) {
+    return greet(name) + "!";
+}
+
+str join3(str a, str b, str c) {
+    return a + b + c;
+}

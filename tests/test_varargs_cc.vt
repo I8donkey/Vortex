@@ -1,0 +1,18 @@
+# Vararg tails are bound to a list of the remaining positional arguments.
+def collect(first, *rest) {
+    print(first);
+    print(rest);
+    print(len(rest));
+}
+collect(1);
+collect(1, 2, 3);
+
+def prefix(tag, *items) {
+    print(tag);
+    for (x in items) { print(x); }
+}
+prefix("x", 4, 5);
+
+object f = lambda(a, *rest) { print(a); print(rest); };
+f(1, 2, 3);
+print("done");

@@ -13,6 +13,10 @@
 
 namespace vortex {
 
+static void skip_ws(const std::string& s, size_t& i);
+static bool json_parse_value(const std::string& s, size_t& i, ValuePtr& out);
+static std::string json_serialize_value(const ValuePtr& v);
+
 static void skip_ws(const std::string& s, size_t& i) {
     while (i < s.size() &&
            (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
@@ -300,8 +304,12 @@ static bool json_get_member(const std::string& src, const std::string& key,
                 return true;
             }
             if (s[i] == '{' || s[i] == '[') {
-                json_skip_value(s, i);
-                return false;
+                size_t start = i;
+                ValuePtr nested;
+                if (!json_parse_value(s, i, nested)) return false;
+                out = json_serialize_value(nested);
+                (void)start;
+                return true;
             }
             size_t st = i;
             while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ' ' &&
@@ -328,6 +336,197 @@ static long long val_as_int(const ValuePtr& v) {
         return 0;
     }
 }
+
+// ---- Recursive JSON values -------------------------------------------------
+// json.parse maps objects to dict<str, value>, arrays to list, numbers to
+// int/float, literals to bool/None. stringify accepts the same shape.
+
+static bool json_parse_value(const std::string& s, size_t& i, ValuePtr& out);
+static std::string json_serialize_value(const ValuePtr& v);
+
+static bool json_parse_object(const std::string& s, size_t& i, ValuePtr& out) {
+    skip_ws(s, i);
+    if (i >= s.size() || s[i] != '{') return false;
+    ++i;
+    out = Value::make_dict();
+    skip_ws(s, i);
+    if (i < s.size() && s[i] == '}') {
+        ++i;
+        return true;
+    }
+    while (i < s.size()) {
+        std::string key;
+        if (!parse_str_at(s, i, key)) return false;
+        skip_ws(s, i);
+        if (i >= s.size() || s[i] != ':') return false;
+        ++i;
+        ValuePtr value;
+        if (!json_parse_value(s, i, value)) return false;
+        (*out->dict_rep)[Value::make_str(key)] = value;
+        skip_ws(s, i);
+        if (i < s.size() && s[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (i < s.size() && s[i] == '}') {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static bool json_parse_array_value(const std::string& s, size_t& i,
+                                   ValuePtr& out) {
+    skip_ws(s, i);
+    if (i >= s.size() || s[i] != '[') return false;
+    ++i;
+    out = Value::make_list();
+    skip_ws(s, i);
+    if (i < s.size() && s[i] == ']') {
+        ++i;
+        return true;
+    }
+    while (i < s.size()) {
+        ValuePtr value;
+        if (!json_parse_value(s, i, value)) return false;
+        out->list_rep->push_back(value);
+        skip_ws(s, i);
+        if (i < s.size() && s[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (i < s.size() && s[i] == ']') {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static bool json_parse_value(const std::string& s, size_t& i, ValuePtr& out) {
+    skip_ws(s, i);
+    if (i >= s.size()) return false;
+    char c = s[i];
+    if (c == '{') return json_parse_object(s, i, out);
+    if (c == '[') return json_parse_array_value(s, i, out);
+    if (c == '"') {
+        std::string str;
+        if (!parse_str_at(s, i, str)) return false;
+        out = Value::make_str(str);
+        return true;
+    }
+    if (s.compare(i, 4, "true") == 0) {
+        i += 4;
+        out = Value::make_bool(true);
+        return true;
+    }
+    if (s.compare(i, 5, "false") == 0) {
+        i += 5;
+        out = Value::make_bool(false);
+        return true;
+    }
+    if (s.compare(i, 4, "null") == 0) {
+        i += 4;
+        out = Value::make_none();
+        return true;
+    }
+    size_t start = i;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+    bool any_digit = false;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+        ++i;
+        any_digit = true;
+    }
+    bool is_float = false;
+    if (i < s.size() && s[i] == '.') {
+        is_float = true;
+        ++i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            ++i;
+            any_digit = true;
+        }
+    }
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        is_float = true;
+        ++i;
+        if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+    }
+    if (!any_digit || i == start) return false;
+    std::string num = s.substr(start, i - start);
+    try {
+        if (is_float)
+            out = Value::make_float(std::stod(num));
+        else
+            out = Value::make_int(std::stoll(num));
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+static std::string json_serialize_value(const ValuePtr& v) {
+    if (!v) return "null";
+    switch (v->type) {
+        case ValueType::None:
+            return "null";
+        case ValueType::Bool:
+            return v->bool_val ? "true" : "false";
+        case ValueType::Int:
+            return std::to_string(v->int_val);
+        case ValueType::UInt:
+            return std::to_string(v->uint_val);
+        case ValueType::Float:
+            return json_stringify_double(v->float_val);
+        case ValueType::Str:
+        case ValueType::UniStr:
+            return json_escape(v->str_val);
+        case ValueType::List:
+        case ValueType::Stack:
+        case ValueType::Queue: {
+            std::string out = "[";
+            bool first = true;
+            auto append = [&](const ValuePtr& e) {
+                if (!first) out += ",";
+                first = false;
+                out += json_serialize_value(e);
+            };
+            if (v->list_rep)
+                for (auto& e : *v->list_rep) append(e);
+            else if (v->stack_rep)
+                for (auto& e : *v->stack_rep) append(e);
+            else if (v->queue_rep)
+                for (auto& e : *v->queue_rep) append(e);
+            return out + "]";
+        }
+        case ValueType::Tuple: {
+            std::string out = "[";
+            for (size_t i = 0; i < v->tuple_rep->size(); ++i) {
+                if (i) out += ",";
+                out += json_serialize_value((*v->tuple_rep)[i]);
+            }
+            return out + "]";
+        }
+        case ValueType::Dict: {
+            std::string out = "{";
+            bool first = true;
+            for (auto& [k, val] : *v->dict_rep) {
+                if (!first) out += ",";
+                first = false;
+                out += json_escape(k->to_string());
+                out += ":";
+                out += json_serialize_value(val);
+            }
+            return out + "}";
+        }
+        default:
+            return json_escape(v->to_string());
+    }
+}
+
 static double val_as_float(const ValuePtr& v) {
     try {
         return std::stod(v->to_string());
@@ -394,6 +593,17 @@ void register_json_module(
             throw RuntimeError("json.parse_bool: not a bool");
         return Value::make_bool(b);
     });
+    add("parse", 1, 1, [&](const ValueVec& a) {
+        const std::string src = a[0]->to_string();
+        size_t i = 0;
+        ValuePtr value;
+        if (!json_parse_value(src, i, value))
+            throw RuntimeError("json.parse: invalid JSON value");
+        skip_ws(src, i);
+        if (i != src.size())
+            throw RuntimeError("json.parse: trailing characters");
+        return value;
+    });
     add("parse_array", 1, 1, [&](const ValueVec& a) {
         std::vector<std::string> items;
         if (!json_parse_array_impl(a[0]->to_string(), items))
@@ -422,6 +632,12 @@ void register_json_module(
     });
     add("stringify", 1, 1, [&](const ValueVec& a) {
         const std::string tn = a[0]->type_name();
+        if (a[0]->type == ValueType::List ||
+            a[0]->type == ValueType::Stack ||
+            a[0]->type == ValueType::Queue ||
+            a[0]->type == ValueType::Tuple ||
+            a[0]->type == ValueType::Dict)
+            return Value::make_str(json_serialize_value(a[0]));
         // 依据解释器类型名区分：int/float/bool 输出裸标量，其余按字符串转义
         if (tn == "int" || tn == "long" || tn == "short" || tn == "uint" ||
             tn == "ulong" || tn == "ushort") {

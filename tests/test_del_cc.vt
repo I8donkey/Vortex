@@ -1,0 +1,48 @@
+# del removes bindings; del ~address marks the target value as None.
+int x = 7;
+int @p = x;
+del ~p;
+print(x);
+x = 9;
+print(x);
+print(~p);
+
+int a = 1;
+int b = 2;
+del a, b;
+
+def clear_local() {
+    int temporary = 3;
+    del *;
+    return 42;
+}
+print(clear_local());
+print(x);
+
+def temporary_function() { return 1; }
+del temporary_function;
+def temporary_function() { return 2; }
+print(temporary_function());
+
+# Redeclaration reuses the same storage, so captured closures observe it.
+int rx = 5;
+object rf = lambda() { print(rx); };
+del rx;
+int rx = 9;
+rf();
+print(rx);
+
+int ry = 1;
+object rg = lambda() { print(ry); };
+int ry = 11;
+rg();
+print(ry);
+
+int rz = 3;
+int @rp = rz;
+del ~rp;
+print(rz);
+int rz = 12;
+print(rz);
+print(~rp);
+print("done");

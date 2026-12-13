@@ -1,0 +1,26 @@
+# test_control_expr.vt - ternary values and loop break/continue
+int x = 3;
+print(x > 2 ? "yes" : "no");
+print(x > 5 ? 10 : 20);
+print(x > 5 ? 1.5 : 2);
+print(false ? 1 : (true ? 7 : 8));
+
+int total = 0;
+for (i in [1, 2, 3, 4, 5, 6]) {
+    if (i == 2) { continue; }
+    if (i == 5) { break; }
+    total += i;
+}
+print(total);
+
+int n = 0;
+int skipped = 0;
+while (n < 10) {
+    n += 1;
+    if (n % 2 == 0) { continue; }
+    if (n > 7) { break; }
+    skipped += n;
+}
+print(n);
+print(skipped);
+print("done");

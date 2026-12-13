@@ -1,0 +1,66 @@
+# Numeric compound assignment on scalar and addressed variables.
+float x = 7.5;
+x /= 2.0;
+print(x);
+x //= 2.0;
+print(x);
+x = 7.5;
+x %= 2.0;
+print(x);
+x = 2.0;
+x **= 3.0;
+print(x);
+
+float y = 9.0;
+float @yp = y;
+~yp /= 2.0;
+print(y);
+~yp //= 2.0;
+print(y);
+~yp = 5.5;
+~yp %= 2.0;
+print(y);
+~yp **= 2.0;
+print(y);
+
+int n = -7;
+n //= 3;
+print(n);
+n = -7;
+n %= 3;
+print(n);
+
+class NumBox {
+    int v;
+    def init(self, v) { self.v = v; }
+}
+NumBox box = NumBox(-7);
+box.v //= 3;
+print(box.v);
+box.v = -7;
+box.v %= 3;
+print(box.v);
+box.v = 2;
+box.v **= 3;
+print(box.v);
+
+list nums = [-7];
+nums[0] //= 3;
+print(nums[0]);
+nums[0] = -7;
+nums[0] %= 3;
+print(nums[0]);
+nums[0] = 2;
+nums[0] **= 3;
+print(nums[0]);
+
+dict dm = {"x": -7};
+dm["x"] //= 3;
+print(dm["x"]);
+dm["x"] = -7;
+dm["x"] %= 3;
+print(dm["x"]);
+dm["x"] = 2;
+dm["x"] **= 3;
+print(dm["x"]);
+print("done");

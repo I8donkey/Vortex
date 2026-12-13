@@ -21,6 +21,7 @@ Vortex 自带完整脚本能力：动态标量、容器、支持闭包的函数�
 - [快速开始](#快速开始)
 - [原生编译器 vtcc](#原生编译器-vtcc)
 - [构建工具 vmake](#构建工具vmake)
+- [VS Code 插件](#vs-code-插件)
 - [完整使用指南](#完整使用指南)
 
 ---
@@ -64,6 +65,8 @@ object nil = None
 标量类型：`int`、`uint`、`short`、`ushort`、`long`、`ulong`、`float`、`double`、`char`、`unichar`、`memadr`、`bool`、`str`、`unistr`、`bin`。
 
 容器类型：`list`、`stack`、`queue`、`set`、`undset`、`dict`、`pair`、`tuple`。
+
+核心容器支持 `len`、`clear`、`contains` 与 `copy`；列表另有 `append`/`insert`/`erase`/`remove`/`find`/`count`/`reverse`/`sort`/`slice`/`sum`/`mean`，字典支持 `put`/`get`/`pop`/`setdefault`/`erase`/`empty`/`update`，集合提供并集/交集/差集/对称差集及子集/超集/不相交判定；栈/队列提供 `push`/`pop` 以及 `top` 或 `front`/`back`。两个后端均支持 `range(start, end[, step])`、`format(value[, spec])`、`isinstance(value, "Type")` 与字符转换；详见 [USAGE_zh.md](USAGE_zh.md#304-容器方法与-range)。
 
 特殊类型：`object`（任意）、`function`（可调用对象）、`None`。
 
@@ -591,7 +594,7 @@ ninja -C build vtapp-run       # 等价的运行目标
 
 每个 `.vt` 源连同它递归导入的模块都会复制到 `<build>/vt/`，因此 `import <名称>` 对 `vtcc` 与解释器解析结果完全一致，两端行为相同。`.vt` 只能用于可执行目标，且同一目标里不允许混用 `.vt` 与 C/C++ 源。`VMAKE_VTCC` / `VMAKE_VORTEX` 可指定工具（默认取 `vmake` 同目录的可执行文件，否则用 `PATH` 上的 `vtcc` / `vortex`）。
 
-暂未实现：`find_package`、`add_custom_command`/`add_custom_target`、`try_compile`（会提示不支持并跳过）；生成器目前只有 `Ninja`。完整选项见 [USAGE_zh.md](USAGE_zh.md#25-vmake--构建工具)。
+已支持 `find_program`/`find_path`/`find_library`、`execute_process`、`find_package(Threads|OpenMP)`、`add_custom_command(OUTPUT)`、`add_custom_target`、`add_dependencies` 和源文件形式的 `try_compile`；内置生成器仍只有 `Ninja`，暂不加载任意 CMake 包配置，也不支持嵌套完整 `try_compile` 工程。完整选项见 [USAGE_zh.md](USAGE_zh.md#25-vmake--构建工具)。
 
 ---
 
@@ -604,6 +607,16 @@ ninja -C build vtapp-run       # 等价的运行目标
 - **运行**：`Ctrl+R` 用**解释器**运行当前文件；`Ctrl+F5` 编译为 exe 并启动运行；`Ctrl+B` 仅编译（词法/语法检查）。编译/运行前自动保存当前文档。
 - **调试**：`F5` 以 `--debug` 编译后交 **LLDB** 调试（批处理 `run; bt`），崩溃时打印调用栈。从 PATH 找 `lldb`，可由环境变量 `VORTEX_DEBUGGER` 指定调试器。
 - **其他**：中/英双语界面、亮/暗主题，语言与主题偏好自动持久化。
+
+---
+
+## VS Code 插件
+
+`vscode-vortex/` 是 VS Code 插件：`.vt` 与 `VmakeLists.txt` 语法高亮、代码片段、运行/编译命令与 vmake 集成。
+
+- 本地打包：`cd vscode-vortex && npx @vscode/vsce package`
+- CI：**Publish VS Code extension** 工作流会在每次流水线运行时执行，并在推送到 `main` 且改动涉及 `vscode-vortex/` 时执行。配置仓库密钥 `VSCE_PAT`（Azure DevOps PAT，需勾选 **Marketplace → Manage** 权限）后，每次运行都会把插件发布到 VS Code 市场；未配置密钥时只生成 `.vsix` 产物。
+- 若清单版本已存在于市场，会自动递增补丁版本号，因此重复运行不会冲突。
 
 ---
 

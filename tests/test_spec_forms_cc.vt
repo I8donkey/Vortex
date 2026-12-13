@@ -1,0 +1,33 @@
+# Spec construction forms and container-to-string conversion.
+pair<int, str> p = pair<int, str>(1, "a");
+print(p.first, p.second);
+tuple<int, str> t = tuple<int, str>(2, "b");
+print(get<0>(t), get<1>(t));
+print(t[0], t[1]);
+
+dict d = [("k1", 1), ("k2", 2)];
+print(d.get("k1"));
+print(d.get("k2"));
+dict e = [(1, "one"), (2, "two")];
+print(e.get(1, ""));
+print(e.get(2, ""));
+
+object s = {"a": "alpha", "bb": "beta"};
+int total = 0;
+int count = 0;
+for (k in s) {
+    count = count + 1;
+    total = total + len(s[k]);
+}
+print(count);
+print(total);
+
+object b = bin.encode("ABC");
+print(b.len());
+print(b.hex());
+
+print(str([1, 2, 3]));
+print(format([1, 2]));
+print(str({"a": 1}));
+print(str(pair(1, "x")));
+print("done");

@@ -1,0 +1,5 @@
+import test_global_mod;
+print(test_global_mod.value());
+test_global_mod.bump();
+print(test_global_mod.value());
+print("done");

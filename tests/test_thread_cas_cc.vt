@@ -1,0 +1,18 @@
+import thread;
+
+object a = thread.atomic(5);
+print(thread.atomic_get(a));
+print(thread.atomic_cas(a, 4, 9));
+print(thread.atomic_get(a));
+print(thread.atomic_cas(a, 5, 9));
+print(thread.atomic_get(a));
+str tid = thread.id();
+print(len(tid) > 0);
+
+def worker() {
+    thread.sleep(1);
+}
+object t = thread.run(worker);
+thread.detach(t);
+thread.sleep(10);
+print("done");

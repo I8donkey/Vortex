@@ -190,6 +190,14 @@ void Environment::assign(const std::string& name, ValuePtr value) {
     throw RuntimeError("Undefined variable: '" + name + "'" +
                        suggest::did_you_mean(name, all_names()));
 }
+bool Environment::is_const(const std::string& name) const {
+    auto ai = aliases_.find(name);
+    if (ai != aliases_.end())
+        return ai->second.first->is_const(ai->second.second);
+    auto it = vars_.find(name);
+    if (it != vars_.end()) return it->second.second;
+    return parent_ ? parent_->is_const(name) : false;
+}
 void Environment::erase(const std::string& name) {
     if (aliases_.erase(name)) return;
     auto it = vars_.find(name);
@@ -228,8 +236,37 @@ static ValuePtr value_from_uint(unsigned long long v) {
     return Value::make_uint(v);
 }
 
+Environment*& Interpreter::current_env_ref() {
+    static thread_local std::unordered_map<const Interpreter*, Environment*>
+        slots;
+    Environment*& env = slots[this];
+    if (!env) env = &globals_;
+    return env;
+}
+
+std::vector<std::unordered_map<std::string, ValuePtr>>&
+Interpreter::kwarg_stack_ref() {
+    static thread_local std::unordered_map<
+        const Interpreter*,
+        std::vector<std::unordered_map<std::string, ValuePtr>>>
+        stacks;
+    return stacks[this];
+}
+
+std::string& Interpreter::cur_exc_type_ref() {
+    static thread_local std::unordered_map<const Interpreter*, std::string>
+        values;
+    return values[this];
+}
+
+std::string& Interpreter::cur_exc_msg_ref() {
+    static thread_local std::unordered_map<const Interpreter*, std::string>
+        values;
+    return values[this];
+}
+
 Interpreter::Interpreter() {
-    current_env_ = &globals_;
+    current_env_ref() = &globals_;
     init_builtins();
     init_modules();
     game2d::Game::bind_interpreter(this);
@@ -394,10 +431,26 @@ void Interpreter::init_builtins() {
         return lst;
     });
 
-    // isinstance
+    // isinstance: compare against the same display names used by type(), and
+    // accept a base class for instances (the language supports single
+    // inheritance).
     reg_builtin("isinstance", 2, 2, [](const ValueVec& a, Environment&) {
         std::string tname = a[1]->to_string();
-        return Value::make_bool(a[0]->type_name() == tname);
+        if (a[0]->type == ValueType::Instance) {
+            auto cit = a[0]->module_rep->find("__class__");
+            ValuePtr c = cit != a[0]->module_rep->end() ? cit->second : nullptr;
+            while (c && c->type == ValueType::Class) {
+                auto nit = c->module_rep->find("__name__");
+                if (nit != c->module_rep->end() &&
+                    nit->second->type == ValueType::Str &&
+                    nit->second->str_val == tname)
+                    return Value::make_bool(true);
+                auto bit = c->module_rep->find("__base__");
+                c = bit != c->module_rep->end() ? bit->second : nullptr;
+            }
+            return Value::make_bool(false);
+        }
+        return Value::make_bool(value_type_desc(a[0]) == tname);
     });
 
     // set literal helper
@@ -480,7 +533,7 @@ void Interpreter::init_builtins() {
         if (f->type != ValueType::Function || !f->fn_rep)
             throw RuntimeError("Expected a function");
         auto& fv = f->fn_rep;
-        if (fv->is_builtin) return fv->builtin_fn(args, *current_env_);
+        if (fv->is_builtin) return fv->builtin_fn(args, *current_env_ref());
         return call_user_function(fv.get(), args);
     };
     // all(iterable)
@@ -1321,13 +1374,13 @@ bool Interpreter::is_builtin(const std::string&) const {
 
 // ============ Scope management ============
 Environment* Interpreter::enter_scope() {
-    auto env = new Environment(current_env_);
-    current_env_ = env;
+    auto env = new Environment(current_env_ref());
+    current_env_ref() = env;
     return env;
 }
 void Interpreter::leave_scope() {
-    Environment* old = current_env_;
-    if (old->parent()) current_env_ = old->parent();
+    Environment* old = current_env_ref();
+    if (old->parent()) current_env_ref() = old->parent();
     delete old;
 }
 
@@ -1435,6 +1488,25 @@ ControlSignal Interpreter::execute(const Stmt* stmt) {
         }
         case StmtKind::Del:
             return exec_del(static_cast<const DelStmt*>(stmt));
+        case StmtKind::GlobalDecl: {
+            auto* gd = static_cast<const GlobalDeclStmt*>(stmt);
+            Environment* root = current_env_ref();
+            while (root && root->parent()) root = root->parent();
+            Environment* function_scope = current_env_ref();
+            if (function_scope != root) {
+                while (function_scope->parent() &&
+                       !function_scope->is_function_scope())
+                    function_scope = function_scope->parent();
+            }
+            for (const auto& name : gd->names) {
+                if (!root || !root->has(name))
+                    throw RuntimeError("Undefined global variable: '" + name +
+                                       "'");
+                if (function_scope != root)
+                    function_scope->define_alias(name, root, name);
+            }
+            return {};
+        }
         case StmtKind::FunctionDef:
             return exec_function_def(static_cast<const FunctionDefStmt*>(stmt));
         case StmtKind::Import:
@@ -1464,9 +1536,9 @@ ControlSignal Interpreter::execute(const Stmt* stmt) {
         case StmtKind::Match: {
             auto* m = static_cast<const MatchStmt*>(stmt);
             ValuePtr subj = evaluate(m->subject.get());
-            Environment scope(current_env_);
-            Environment* saved = current_env_;
-            current_env_ = &scope;
+            Environment scope(current_env_ref());
+            Environment* saved = current_env_ref();
+            current_env_ref() = &scope;
             for (auto& cs : m->cases) {
                 bool hit;
                 if (!cs.pattern) {
@@ -1483,11 +1555,11 @@ ControlSignal Interpreter::execute(const Stmt* stmt) {
                 }
                 if (hit) {
                     ControlSignal c2 = execute_block(cs.body->stmts);
-                    current_env_ = saved;
+                    current_env_ref() = saved;
                     return c2;
                 }
             }
-            current_env_ = saved;
+            current_env_ref() = saved;
             return {};
         }
     }
@@ -1495,15 +1567,15 @@ ControlSignal Interpreter::execute(const Stmt* stmt) {
 }
 
 ControlSignal Interpreter::execute_block(const std::vector<StmtPtr>& stmts) {
-    Environment* saved_env = current_env_;
-    Environment new_scope(current_env_);
-    current_env_ = &new_scope;
+    Environment* saved_env = current_env_ref();
+    Environment new_scope(current_env_ref());
+    current_env_ref() = &new_scope;
     ControlSignal cs;
     for (auto& s : stmts) {
         cs = execute(s.get());
         if (cs.type != CtrlFlow::None) break;
     }
-    current_env_ = saved_env;
+    current_env_ref() = saved_env;
     return cs;
 }
 
@@ -1517,7 +1589,7 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
                                " value(s) into " +
                                std::to_string(s->names.size()) + " name(s)");
         for (size_t i = 0; i < s->names.size(); ++i)
-            current_env_->define(s->names[i].first, elems[i], false);
+            current_env_ref()->define(s->names[i].first, elems[i], false);
         return {};
     }
     std::string tname = s->type ? s->type->base_name : "object";
@@ -1533,10 +1605,10 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
                                    "' requires a variable initializer");
             const std::string& target =
                 static_cast<const IdentifierExpr*>(init.get())->name;
-            Environment* owner = current_env_->owner_of(target);
+            Environment* owner = current_env_ref()->owner_of(target);
             if (!owner)
                 throw RuntimeError("Undefined variable: '" + target + "'");
-            current_env_->define_alias(name, owner, target);
+            current_env_ref()->define_alias(name, owner, target);
             continue;
         }
         if (sigil == '@') {
@@ -1549,7 +1621,7 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
             if (init->kind == ExprKind::Identifier) {
                 const std::string& target =
                     static_cast<const IdentifierExpr*>(init.get())->name;
-                Environment* owner = current_env_->owner_of(target);
+                Environment* owner = current_env_ref()->owner_of(target);
                 if (!owner)
                     throw RuntimeError("Undefined variable: '" + target + "'");
                 adr = Value::make_adr(target, owner);
@@ -1560,13 +1632,31 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
                         "address variable '" + name +
                         "' requires a variable or memory address");
             }
-            current_env_->define(name, adr, false);
+            current_env_ref()->define(name, adr, false);
             continue;
         }
         ValuePtr v;
-        if (init)
+        if (init) {
             v = evaluate(init.get());
-        else {
+            // `dict d = [(k, v), ...]` converts a pair/tuple list directly.
+            if (tname == "dict" && v->type == ValueType::List) {
+                auto d = Value::make_dict();
+                for (auto& e : *v->list_rep) {
+                    if (e->type == ValueType::Pair) {
+                        (*d->dict_rep)[e->pair_rep->first] =
+                            e->pair_rep->second;
+                    } else if (e->type == ValueType::Tuple &&
+                               e->tuple_rep->size() == 2) {
+                        (*d->dict_rep)[(*e->tuple_rep)[0]] =
+                            (*e->tuple_rep)[1];
+                    } else {
+                        throw RuntimeError(
+                            "dict initializer requires (key, value) pairs");
+                    }
+                }
+                v = d;
+            }
+        } else {
             // 默认构造
             if (tname == "int" || tname == "short" || tname == "long" ||
                 tname == "char" || tname == "unichar")
@@ -1602,13 +1692,13 @@ ControlSignal Interpreter::exec_var_decl(const VarDeclStmt* s) {
             else
                 v = Value::make_none();
         }
-        current_env_->define(name, v, false);
+        current_env_ref()->define(name, v, false);
     }
     return {};
 }
 ControlSignal Interpreter::exec_const_decl(const ConstDeclStmt* s) {
     ValuePtr v = evaluate(s->value.get());
-    current_env_->define(s->name, v, true);
+    current_env_ref()->define(s->name, v, true);
     return {};
 }
 ControlSignal Interpreter::exec_if(const IfStmt* s) {
@@ -1645,19 +1735,19 @@ ControlSignal Interpreter::exec_for(const ForInStmt* s) {
     } else {
         throw RuntimeError("Cannot iterate over " + cont->type_name());
     }
-    Environment* saved_env = current_env_;
-    Environment scope(current_env_);
-    current_env_ = &scope;
+    Environment* saved_env = current_env_ref();
+    Environment scope(current_env_ref());
+    current_env_ref() = &scope;
     for (auto& e : elems) {
         scope.define(s->var, e, false);
         ControlSignal cs = execute_block(s->body->stmts);
         if (cs.type == CtrlFlow::Break) break;
         if (cs.type == CtrlFlow::Return) {
-            current_env_ = saved_env;
+            current_env_ref() = saved_env;
             return cs;
         }
     }
-    current_env_ = saved_env;
+    current_env_ref() = saved_env;
     return {};
 }
 ControlSignal Interpreter::exec_while(const WhileStmt* s) {
@@ -1672,13 +1762,13 @@ ControlSignal Interpreter::exec_while(const WhileStmt* s) {
 }
 ControlSignal Interpreter::exec_del(const DelStmt* s) {
     if (s->delete_all) {
-        current_env_->clear_all();
+        current_env_ref()->clear_all();
         return {};
     }
     for (auto& t : s->targets) {
         if (t->kind == ExprKind::Identifier) {
             auto id = static_cast<const IdentifierExpr*>(t.get());
-            current_env_->erase(id->name);
+            current_env_ref()->erase(id->name);
         } else if (t->kind == ExprKind::UnaryOp &&
                    static_cast<const UnaryOpExpr&>(*t).op == "~") {
             // del ~ptr：把指向的值置空
@@ -1707,7 +1797,7 @@ ControlSignal Interpreter::exec_function_def(const FunctionDefStmt* s) {
     auto v = Value::make_none();
     v->type = ValueType::Function;
     v->fn_rep = fv;
-    current_env_->define(s->name, v, false);
+    current_env_ref()->define(s->name, v, false);
     return {};
 }
 
@@ -1779,10 +1869,10 @@ ControlSignal Interpreter::exec_class(const ClassDeclStmt* s) {
     tab["__fields__"] = fl;
     // 父类：解析并挂到 __base__（单继承，父链查找用）
     if (!s->parent.empty()) {
-        if (!current_env_->has(s->parent))
+        if (!current_env_ref()->has(s->parent))
             throw RuntimeError("Unknown parent class '" + s->parent +
                                "' (in class " + s->name + ")");
-        ValuePtr base = current_env_->lookup(s->parent);
+        ValuePtr base = current_env_ref()->lookup(s->parent);
         if (base->type != ValueType::Class)
             throw RuntimeError("'" + s->parent + "' is not a class (in class " +
                                s->name + ")");
@@ -1799,7 +1889,7 @@ ControlSignal Interpreter::exec_class(const ClassDeclStmt* s) {
     // 类名（供 operator 类型匹配与父链回退使用）
     tab["__name__"] = Value::make_str(s->name);
     // 注册 class 名
-    current_env_->define(s->name, cv, false);
+    current_env_ref()->define(s->name, cv, false);
     classes_[s->name] = cv;
     return {};
 }
@@ -1808,7 +1898,7 @@ ControlSignal Interpreter::exec_class(const ClassDeclStmt* s) {
 ControlSignal Interpreter::exec_operator_decl(const OperatorDeclStmt* s) {
     OpOverload ov;
     ov.decl = s;
-    ov.env = current_env_;
+    ov.env = current_env_ref();
     ov.priority = s->priority;
     op_overloads_[op_key(s->op, s->left_type, s->right_type, s->form)] = ov;
     return {};
@@ -1960,9 +2050,9 @@ ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l,
     // Run the body in the scope where it was declared (for operators imported
     // from a module this is the module's globals, so class/global names
     // resolve).
-    Environment* saved = current_env_;
-    Environment scope(ov.env ? ov.env : current_env_);
-    current_env_ = &scope;
+    Environment* saved = current_env_ref();
+    Environment scope(ov.env ? ov.env : current_env_ref());
+    current_env_ref() = &scope;
     // A postfix operator mutates its operand in place, so bind the operand name
     // as a reference alias to the caller's variable when one was supplied.
     if (od->form == 's' && lval_env && !lval_name.empty())
@@ -1978,10 +2068,10 @@ ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l,
             if (cs.type != CtrlFlow::None) break;
         }
     } catch (...) {
-        current_env_ = saved;
+        current_env_ref() = saved;
         throw;
     }
-    current_env_ = saved;
+    current_env_ref() = saved;
     if (cs.type == CtrlFlow::Return && cs.value) return cs.value;
     return Value::make_none();
 }
@@ -2179,7 +2269,7 @@ ControlSignal Interpreter::exec_import(const ImportStmt* s) {
     }
     if (!s->is_from) {
         std::string name = s->alias.empty() ? s->module : s->alias;
-        current_env_->define(name, mod, true);
+        current_env_ref()->define(name, mod, true);
     } else {
         auto& rep = *mod->module_rep;
         for (auto& item : s->items) {
@@ -2187,15 +2277,15 @@ ControlSignal Interpreter::exec_import(const ImportStmt* s) {
             if (mi == rep.end())
                 throw RuntimeError("Module '" + s->module +
                                    "' has no exported member '" + item + "'");
-            current_env_->define(item, mi->second, true);
+            current_env_ref()->define(item, mi->second, true);
         }
     }
     return {};
 }
 ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
-    // 进入 try 前的环境，异常展开会跳过 execute_block 的 current_env_ 恢复，
-    // 因此必须在此处固定记录，避免捕获后 current_env_ 悬空指向已析构作用域。
-    Environment* entry_env = current_env_;
+    // 进入 try 前的环境，异常展开会跳过 execute_block 的 current_env_ref() 恢复，
+    // 因此必须在此处固定记录，避免捕获后 current_env_ref() 悬空指向已析构作用域。
+    Environment* entry_env = current_env_ref();
     try {
         auto cs = execute_block(s->try_body->stmts);
         if (s->finally_body) execute_block(s->finally_body->stmts);
@@ -2211,7 +2301,7 @@ ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
         }
         ControlSignal cs;
         Environment scope(entry_env);
-        current_env_ = &scope;
+        current_env_ref() = &scope;
         if (!s->exception_var.empty()) {
             // 不写类型 -> 消息字符串（保持既有语义）；写了类型 -> 错误对象
             if (s->exception_type.empty())
@@ -2221,20 +2311,20 @@ ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
                 scope.define(s->exception_var,
                              Value::make_error(e.type(), e.message()), false);
         }
-        std::string saved_t = cur_exc_type_, saved_m = cur_exc_msg_;
-        cur_exc_type_ = e.type();
-        cur_exc_msg_ = e.message();
+        std::string saved_t = cur_exc_type_ref(), saved_m = cur_exc_msg_ref();
+        cur_exc_type_ref() = e.type();
+        cur_exc_msg_ref() = e.message();
         try {
             cs = execute_block(s->catch_body->stmts);
         } catch (...) {
-            current_env_ = entry_env;
-            cur_exc_type_ = saved_t;
-            cur_exc_msg_ = saved_m;
+            current_env_ref() = entry_env;
+            cur_exc_type_ref() = saved_t;
+            cur_exc_msg_ref() = saved_m;
             throw;
         }
-        current_env_ = entry_env;
-        cur_exc_type_ = saved_t;
-        cur_exc_msg_ = saved_m;
+        current_env_ref() = entry_env;
+        cur_exc_type_ref() = saved_t;
+        cur_exc_msg_ref() = saved_m;
         if (s->finally_body) execute_block(s->finally_body->stmts);
         return cs;
     }
@@ -2243,10 +2333,10 @@ ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
 // raise [表达式];  无表达式 = 重抛当前异常
 ControlSignal Interpreter::exec_raise(const RaiseStmt* s) {
     if (!s->value) {
-        if (cur_exc_msg_.empty() && cur_exc_type_.empty())
+        if (cur_exc_msg_ref().empty() && cur_exc_type_ref().empty())
             throw RuntimeError("No active exception to re-raise");
-        throw RuntimeError(cur_exc_msg_,
-                           cur_exc_type_.empty() ? "Error" : cur_exc_type_);
+        throw RuntimeError(cur_exc_msg_ref(),
+                           cur_exc_type_ref().empty() ? "Error" : cur_exc_type_ref());
     }
     ValuePtr v = evaluate(s->value.get());
     if (!v) throw RuntimeError("Cannot raise none");
@@ -2347,11 +2437,17 @@ ValuePtr Interpreter::eval_identifier(const IdentifierExpr* e) {
     // Built-in modules are usable without an explicit `import` (matches the
     // compiler, which resolves `math.*` / `thread.*` statically); user
     // variables still win.
-    if (!current_env_->has(e->name)) {
+    if (!current_env_ref()->has(e->name)) {
         auto it = std_modules_.find(e->name);
         if (it != std_modules_.end()) return it->second;
+        // Container type names are valid receivers for static factories
+        // such as dict.fromkeys() and bin.encode().
+        if (e->name == "dict" || e->name == "bin" || e->name == "set" ||
+            e->name == "undset" || e->name == "list" || e->name == "tuple" ||
+            e->name == "pair" || e->name == "str")
+            return Value::make_module();
     }
-    return current_env_->lookup(e->name);
+    return current_env_ref()->lookup(e->name);
 }
 
 ValuePtr Interpreter::eval_unary(const UnaryOpExpr* e) {
@@ -2362,14 +2458,14 @@ ValuePtr Interpreter::eval_unary(const UnaryOpExpr* e) {
             throw RuntimeError("'@' requires a variable");
         auto& name = static_cast<const IdentifierExpr&>(*e->operand).name;
         // 确保存在
-        (void)current_env_->lookup(name);
-        return Value::make_adr(name, current_env_);
+        (void)current_env_ref()->lookup(name);
+        return Value::make_adr(name, current_env_ref());
     }
     if (op == "~") {
         auto operand = evaluate(e->operand.get());
         if (operand->type == ValueType::MemAdr) {
             auto& env =
-                operand->adr_rep->env ? *operand->adr_rep->env : *current_env_;
+                operand->adr_rep->env ? *operand->adr_rep->env : *current_env_ref();
             return env.lookup(operand->adr_rep->var_name);
         }
         return value_bit_not(operand);
@@ -2385,7 +2481,7 @@ ValuePtr Interpreter::eval_unary(const UnaryOpExpr* e) {
         if (e->postfix && e->operand->kind == ExprKind::Identifier) {
             lval_name =
                 static_cast<const IdentifierExpr*>(e->operand.get())->name;
-            lval_env = current_env_->owner_of(lval_name);
+            lval_env = current_env_ref()->owner_of(lval_name);
         }
         return call_operator(*od, operand, nullptr, lval_env, lval_name);
     }
@@ -2499,12 +2595,16 @@ void Interpreter::perform_assign(ValuePtr& target_ref, const std::string& op,
 }
 
 ValuePtr& Interpreter::variable_ref(const std::string& name) {
-    return current_env_->lookup(name);
+    return current_env_ref()->lookup(name);
 }
 
 ValuePtr& Interpreter::resolve_lvalue(const Expr* target) {
     if (target->kind == ExprKind::Identifier) {
-        return variable_ref(static_cast<const IdentifierExpr*>(target)->name);
+        const std::string& name =
+            static_cast<const IdentifierExpr*>(target)->name;
+        if (current_env_ref()->is_const(name))
+            throw RuntimeError("Cannot modify const variable: " + name);
+        return variable_ref(name);
     }
     if (target->kind == ExprKind::UnaryOp) {
         auto& u = static_cast<const UnaryOpExpr&>(*target);
@@ -2513,7 +2613,10 @@ ValuePtr& Interpreter::resolve_lvalue(const Expr* target) {
             if (adr->type != ValueType::MemAdr)
                 throw RuntimeError("Dereference requires memadr");
             Environment& env =
-                adr->adr_rep->env ? *adr->adr_rep->env : *current_env_;
+                adr->adr_rep->env ? *adr->adr_rep->env : *current_env_ref();
+            if (env.is_const(adr->adr_rep->var_name))
+                throw RuntimeError("Cannot modify const variable: " +
+                                   adr->adr_rep->var_name);
             return env.lookup(adr->adr_rep->var_name);
         }
     }
@@ -2657,17 +2760,56 @@ ValuePtr Interpreter::eval_call(const CallExpr* e) {
         auto eit = extdefs_.find(nm);
         if (eit != extdefs_.end()) return call_extern(eit->second, e);
     }
-    ValuePtr callee = evaluate(e->callee.get());
+    // Static container methods: dict.fromkeys(keys [, default]) and
+    // bin.encode(text [, encoding]).
+    std::string static_dict_method;
+    std::string static_bin_method;
+    if (e->callee->kind == ExprKind::MemberAccess) {
+        auto* ma = static_cast<const MemberAccessExpr*>(e->callee.get());
+        if (ma->object->kind == ExprKind::Identifier) {
+            const std::string& obj_name =
+                static_cast<const IdentifierExpr*>(ma->object.get())->name;
+            if (obj_name == "dict" && ma->member == "fromkeys")
+                static_dict_method = ma->member;
+            if (obj_name == "bin" && ma->member == "encode")
+                static_bin_method = ma->member;
+        }
+    }
+    ValuePtr callee = (static_dict_method.empty() && static_bin_method.empty())
+                          ? evaluate(e->callee.get())
+                          : Value::make_none();
     ValueVec args;
     for (auto& a : e->args) args.push_back(evaluate(a.get()));
     // 命名参数：压入当前调用栈帧，供内置方法（如 sort 的 cmp）读取
     std::unordered_map<std::string, ValuePtr> kwargs;
-    for (auto& [kn, kv] : e->kwargs) kwargs[kn] = evaluate(kv.get());
-    kwarg_stack_.push_back(std::move(kwargs));
+    for (auto& [kn, kv] : e->kwargs) {
+        if (kwargs.count(kn))
+            throw RuntimeError("Multiple values for argument '" + kn + "'");
+        kwargs[kn] = evaluate(kv.get());
+    }
+    kwarg_stack_ref().push_back(kwargs);
     struct KwargGuard {
         Interpreter* i;
-        ~KwargGuard() { i->kwarg_stack_.pop_back(); }
+        ~KwargGuard() { i->kwarg_stack_ref().pop_back(); }
     } guard{this};
+    if (!static_dict_method.empty()) {
+        if (args.empty())
+            throw RuntimeError("fromkeys expects at least one argument");
+        auto r = Value::make_dict();
+        ValuePtr def = args.size() >= 2 ? args[1] : Value::make_none();
+        if (!args[0]->list_rep)
+            throw RuntimeError("fromkeys expects a list of keys");
+        for (auto& k : *args[0]->list_rep) (*r->dict_rep)[k] = def;
+        return r;
+    }
+    if (!static_bin_method.empty()) {
+        if (args.empty())
+            throw RuntimeError("encode expects a string");
+        ValuePtr text = value_to_str(args[0]);
+        return Value::make_bin(
+            std::vector<unsigned char>(text->str_val.begin(),
+                                       text->str_val.end()));
+    }
     if (callee->type == ValueType::Class) {
         // 构造实例：字段默认值 + __class__；若定义 __init__ 则调用之
         auto inst = Value::make_module();
@@ -2698,7 +2840,7 @@ ValuePtr Interpreter::eval_call(const CallExpr* e) {
                 ValueVec full;
                 full.push_back(inst);
                 for (auto& a : args) full.push_back(a);
-                call_user_function(iit->second->fn_rep.get(), full);
+                call_user_function(iit->second->fn_rep.get(), full, &kwargs);
                 break;
             }
         }
@@ -2706,9 +2848,12 @@ ValuePtr Interpreter::eval_call(const CallExpr* e) {
     }
     if (callee->type == ValueType::Function) {
         if (callee->fn_rep->is_builtin) {
-            return callee->fn_rep->builtin_fn(args, *current_env_);
+            if (callee->fn_rep->builtin_kwargs_fn && !kwargs.empty())
+                return callee->fn_rep->builtin_kwargs_fn(
+                    args, *current_env_ref(), kwargs);
+            return callee->fn_rep->builtin_fn(args, *current_env_ref());
         } else {
-            return call_user_function(callee->fn_rep.get(), args);
+            return call_user_function(callee->fn_rep.get(), args, &kwargs);
         }
     }
     // 若 callee 是 member access 的包装已不存在；此处不可能是 method
@@ -2770,6 +2915,16 @@ ValuePtr Interpreter::eval_member(const MemberAccessExpr* e) {
                     full.push_back(self_keep);
                     for (auto& a : args) full.push_back(a);
                     return call_user_function(fnv.get(), full);
+                };
+                bound->builtin_kwargs_fn =
+                    [this, self_keep, fnv](
+                        const ValueVec& args, Environment&,
+                        const std::unordered_map<std::string, ValuePtr>& kwargs)
+                    -> ValuePtr {
+                    ValueVec full;
+                    full.push_back(self_keep);
+                    for (auto& a : args) full.push_back(a);
+                    return call_user_function(fnv.get(), full, &kwargs);
                 };
                 auto bv = Value::make_none();
                 bv->type = ValueType::Function;
@@ -2841,7 +2996,7 @@ ValuePtr Interpreter::eval_subscript(const SubscriptExpr* e) {
     if (obj->type == ValueType::Dict) {
         auto it = obj->dict_rep->find(idx);
         if (it == obj->dict_rep->end())
-            throw RuntimeError("Key not found: " + idx->to_string());
+            throw RuntimeError("Key not found", "KeyError");
         return it->second;
     }
     throw RuntimeError("Subscript not supported on " + obj->type_name());
@@ -2886,15 +3041,23 @@ ValuePtr Interpreter::eval_lambda(const LambdaExpr* e) {
     for (auto& s : e->body)
         def->body->stmts.push_back(std::move(const_cast<StmtPtr&>(s)));
 
+    Environment* closure_env = current_env_ref();
     fv->def = def.get();
+    fv->closure_env = closure_env;
     // 需要保持 def 存活：使用捕获 shared_ptr 放在 builtin_fn 里
     auto def_holder = std::shared_ptr<FunctionDefStmt>(def.release());
-    Environment* closure_env = current_env_;
     fv->is_builtin = true;
     fv->builtin_fn = [this, def_holder, closure_env](const ValueVec& args,
                                                      Environment&) {
         return call_user_function_with_env(def_holder.get(), args, closure_env);
     };
+    fv->builtin_kwargs_fn =
+        [this, def_holder, closure_env](
+            const ValueVec& args, Environment&,
+            const std::unordered_map<std::string, ValuePtr>& kwargs) {
+            return call_user_function_with_env(def_holder.get(), args,
+                                               closure_env, &kwargs);
+        };
     auto v = Value::make_none();
     v->type = ValueType::Function;
     v->fn_rep = fv;
@@ -2906,15 +3069,15 @@ ValuePtr Interpreter::eval_list_comp(const ListCompExpr* e) {
     ValuePtr cont = evaluate(e->container.get());
     ValueVec elems = gather_iterable(cont);
     auto out = Value::make_list();
-    Environment scope(current_env_);
-    Environment* saved = current_env_;
-    current_env_ = &scope;
+    Environment scope(current_env_ref());
+    Environment* saved = current_env_ref();
+    current_env_ref() = &scope;
     for (auto& el : elems) {
         scope.define(e->var, el, false);
         if (e->cond && !evaluate(e->cond.get())->truthy()) continue;
         out->list_rep->push_back(evaluate(e->element.get()));
     }
-    current_env_ = saved;
+    current_env_ref() = saved;
     return out;
 }
 
@@ -2923,9 +3086,9 @@ ValuePtr Interpreter::eval_dict_comp(const DictCompExpr* e) {
     ValuePtr cont = evaluate(e->container.get());
     ValueVec elems = gather_iterable(cont);
     auto out = Value::make_dict();
-    Environment scope(current_env_);
-    Environment* saved = current_env_;
-    current_env_ = &scope;
+    Environment scope(current_env_ref());
+    Environment* saved = current_env_ref();
+    current_env_ref() = &scope;
     for (auto& el : elems) {
         scope.define(e->var, el, false);
         if (e->cond && !evaluate(e->cond.get())->truthy()) continue;
@@ -2933,13 +3096,15 @@ ValuePtr Interpreter::eval_dict_comp(const DictCompExpr* e) {
         ValuePtr v = evaluate(e->value.get());
         (*out->dict_rep)[k] = v;
     }
-    current_env_ = saved;
+    current_env_ref() = saved;
     return out;
 }
 
-ValuePtr Interpreter::call_user_function(const FunctionValue* fn,
-                                         const ValueVec& args) {
-    return call_user_function_with_env(fn->def, args, current_env_);
+ValuePtr Interpreter::call_user_function(
+    const FunctionValue* fn, const ValueVec& args,
+    const std::unordered_map<std::string, ValuePtr>* kwargs) {
+    return call_user_function_with_env(fn->def, args, current_env_ref(),
+                                       kwargs);
 }
 
 // 为 lambda 提供
@@ -3028,16 +3193,17 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
                 return Value::make_int(c);
             }
             if (m == "replace") {
-                if (args.size() >= 2 &&
+                if (args.size() >= 3 &&
                     (args[0]->type == ValueType::Int ||
                      args[0]->type == ValueType::UInt) &&
                     (args[1]->type == ValueType::Int ||
-                     args[1]->type == ValueType::UInt)) {
+                     args[1]->type == ValueType::UInt) &&
+                    args[2]->type == ValueType::List) {
                     long long l = ulong_arg(0, 0), r = ulong_arg(1, n - 1);
                     auto repl_list = args[2]->list_rep;
                     auto lit = list_iter(obj, l), rit = list_iter(obj, r + 1);
                     lit = L.erase(lit, rit);
-                    for (auto& e : *repl_list) lit = L.insert(lit, e);
+                    lit = L.insert(lit, repl_list->begin(), repl_list->end());
                 } else {
                     for (auto& e : L)
                         if (value_eq(e, args[0])) e = args[1];
@@ -3062,9 +3228,9 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
                 ValuePtr cmpfn;
                 bool has_cmp = false;
                 // 支持命名参数 cmp = fn
-                if (!kwarg_stack_.empty()) {
-                    auto kit = kwarg_stack_.back().find("cmp");
-                    if (kit != kwarg_stack_.back().end()) {
+                if (!kwarg_stack_ref().empty()) {
+                    auto kit = kwarg_stack_ref().back().find("cmp");
+                    if (kit != kwarg_stack_ref().back().end()) {
                         cmpfn = kit->second;
                         has_cmp = true;
                     }
@@ -3083,7 +3249,7 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
                                   ValuePtr res;
                                   if (cmpfn->fn_rep->is_builtin)
                                       res = cmpfn->fn_rep->builtin_fn(
-                                          aa, *this->current_env_);
+                                          aa, *this->current_env_ref());
                                   else
                                       res = call_user_function(
                                           cmpfn->fn_rep.get(), aa);
@@ -3420,6 +3586,18 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
                 --it;
                 return *it;
             }
+            if (m == "lower_bound") {
+                auto it = S.lower_bound(args[0]);
+                if (it == S.end())
+                    throw RuntimeError("lower_bound: no such element");
+                return *it;
+            }
+            if (m == "upper_bound") {
+                auto it = S.upper_bound(args[0]);
+                if (it == S.end())
+                    throw RuntimeError("upper_bound: no such element");
+                return *it;
+            }
             if (m == "count") return value_from_uint(S.count(args[0]));
             if (m == "union") return value_union(obj, args[0]);
             if (m == "intersection") return value_intersection(obj, args[0]);
@@ -3427,10 +3605,21 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
             if (m == "symmetric_difference")
                 return value_symmetric_diff(obj, args[0]);
             if (m == "is_subset")
-                return Value::make_bool(
-                    value_difference(args[0], obj)->set_rep->empty()
-                        ? false
-                        : true);  // 错
+                return Value::make_bool(std::all_of(
+                    S.begin(), S.end(), [&](const ValuePtr& e) {
+                        return args[0]->set_rep &&
+                               args[0]->set_rep->count(e) > 0;
+                    }));
+            if (m == "is_superset")
+                return Value::make_bool(std::all_of(
+                    args[0]->set_rep->begin(), args[0]->set_rep->end(),
+                    [&](const ValuePtr& e) { return S.count(e) > 0; }));
+            if (m == "is_disjoint")
+                return Value::make_bool(std::none_of(
+                    S.begin(), S.end(), [&](const ValuePtr& e) {
+                        return args[0]->set_rep &&
+                               args[0]->set_rep->count(e) > 0;
+                    }));
             if (m == "copy") {
                 auto r = Value::make_set();
                 for (auto& e : S) r->set_rep->insert(e);
@@ -3545,6 +3734,14 @@ ValuePtr Interpreter::call_method(const ValuePtr& obj, const std::string& m,
                 for (auto& [k, v] : D) (*r->dict_rep)[k] = v;
                 return r;
             }
+            if (m == "fromkeys") {
+                auto r = Value::make_dict();
+                ValuePtr def = argc >= 2 ? args[1] : Value::make_none();
+                if (!args[0]->list_rep)
+                    throw RuntimeError("fromkeys expects a list of keys");
+                for (auto& k : *args[0]->list_rep) (*r->dict_rep)[k] = def;
+                return r;
+            }
             throw RuntimeError("dict has no method: " + m);
         }
         case ValueType::Tuple: {
@@ -3587,46 +3784,88 @@ ValuePtr Interpreter::call_builtin(const std::string& name,
         ValuePtr v = globals_.lookup(name);
         if (v->type == ValueType::Function && v->fn_rep &&
             v->fn_rep->is_builtin) {
-            return v->fn_rep->builtin_fn(args, *current_env_);
+            return v->fn_rep->builtin_fn(args, *current_env_ref());
         }
     }
     throw RuntimeError("Unknown function: " + name);
 }
 
-ValuePtr Interpreter::call_user_function_with_env(const FunctionDefStmt* def,
-                                                  const ValueVec& args,
-                                                  Environment* parent_env) {
+ValuePtr Interpreter::call_user_function_with_env(
+    const FunctionDefStmt* def, const ValueVec& args, Environment* parent_env,
+    const std::unordered_map<std::string, ValuePtr>* kwargs) {
     if (!def) throw RuntimeError("Function body not available");
     Environment* saved = nullptr;
     Environment scope(parent_env);
-    saved = current_env_;
-    current_env_ = &scope;
+    scope.set_function_scope(true);
+    saved = current_env_ref();
+    current_env_ref() = &scope;
 
     size_t np = def->params.size();
-    size_t argp = 0;
+    std::vector<ValuePtr> bound(np);
+    std::vector<bool> filled(np, false);
+    size_t vararg_index = np;
+    for (size_t i = 0; i < np; ++i) {
+        if (def->params[i]->is_vararg) {
+            vararg_index = i;
+            break;
+        }
+    }
+    if (args.size() > np && vararg_index == np) {
+        current_env_ref() = saved;
+        throw RuntimeError("Too many arguments for function '" + def->name +
+                           "'");
+    }
+    size_t positional =
+        vararg_index < np ? std::min(args.size(), vararg_index) : args.size();
+    for (size_t i = 0; i < positional; ++i) {
+        bound[i] = args[i];
+        filled[i] = true;
+    }
+    if (kwargs) {
+        for (const auto& [name, value] : *kwargs) {
+            size_t found = np;
+            for (size_t i = 0; i < np; ++i) {
+                if (def->params[i]->name == name) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found == np || def->params[found]->is_vararg) {
+                current_env_ref() = saved;
+                throw RuntimeError("Unexpected keyword argument '" + name +
+                                   "' for function '" + def->name + "'");
+            }
+            if (filled[found]) {
+                current_env_ref() = saved;
+                throw RuntimeError("Multiple values for argument '" + name +
+                                   "'");
+            }
+            bound[found] = value;
+            filled[found] = true;
+        }
+    }
     for (size_t i = 0; i < np; ++i) {
         auto& p = def->params[i];
         if (p->is_vararg) {
             auto lst = Value::make_list();
-            while (argp < args.size()) {
-                lst->list_rep->push_back(args[argp++]);
-            }
+            for (size_t j = vararg_index; j < args.size(); ++j)
+                lst->list_rep->push_back(args[j]);
             scope.define(p->name, lst, false);
-            break;
+            continue;
         }
-        if (argp < args.size()) {
-            scope.define(p->name, args[argp++], false);
-        } else if (p->default_value) {
-            // 在 parent env 中解释默认参数表达式
-            Environment* tmp = current_env_;
-            current_env_ = parent_env;
-            auto v = evaluate(p->default_value.get());
-            current_env_ = tmp;
-            scope.define(p->name, v, false);
-        } else {
-            current_env_ = saved;
+        if (!filled[i] && p->default_value) {
+            // Evaluate the default expression in the enclosing environment.
+            Environment* tmp = current_env_ref();
+            current_env_ref() = parent_env;
+            bound[i] = evaluate(p->default_value.get());
+            current_env_ref() = tmp;
+            filled[i] = true;
+        }
+        if (!filled[i]) {
+            current_env_ref() = saved;
             throw RuntimeError("Missing argument '" + p->name + "'");
         }
+        scope.define(p->name, bound[i], false);
     }
     ControlSignal cs;
     for (auto& s : def->body->stmts) {
@@ -3634,7 +3873,7 @@ ValuePtr Interpreter::call_user_function_with_env(const FunctionDefStmt* def,
         if (cs.type == CtrlFlow::Return) break;
         if (cs.type != CtrlFlow::None) break;
     }
-    current_env_ = saved;
+    current_env_ref() = saved;
     if (cs.type == CtrlFlow::Return && cs.value) return cs.value;
     return Value::make_none();
 }

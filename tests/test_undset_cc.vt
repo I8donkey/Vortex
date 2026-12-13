@@ -1,0 +1,43 @@
+# Undset shares set semantics; ordering is not part of the contract, so all
+# assertions below avoid iterating or printing the raw container order.
+undset us;
+print(us.empty());
+print(us.insert(3));
+print(us.insert(3));
+print(us.insert(1));
+print(us.len());
+print(len(us));
+print(us.contains(1));
+print(us.contains(9));
+print(us.count(3));
+us.rehash(16);
+print(us.erase(3));
+print(us.erase(3));
+print(type(us));
+print(isinstance(us, "undset"));
+print(isinstance(us, "set"));
+
+undset a = {1, 2, 3};
+undset b = {3, 4, 5};
+print(a.union(b).len());
+print(a.intersection(b).len());
+print(a.difference(b).len());
+print(a.symmetric_difference(b).len());
+print(a.is_subset(b));
+print(a.is_superset(b));
+print(a.is_disjoint(b));
+undset c = a.copy();
+print(c.len());
+print(c.insert(9));
+print(a.is_subset(c));
+print(c.is_superset(a));
+print(a.is_disjoint(c));
+c.clear();
+print(c.empty());
+
+undset from_list = undset([4, 4, 6]);
+print(from_list.len());
+int total = 0;
+for (x in a) { total = total + x; }
+print(total);
+print("done");

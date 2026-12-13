@@ -1,0 +1,23 @@
+# Checked subscript errors must be catchable in both backends.
+list a = [10, 20];
+try {
+    print(a[5]);
+} catch (IndexError e) {
+    print("list-index-error");
+}
+tuple<int, int> t = {1, 2};
+try {
+    print(t.get(9));
+} catch (IndexError e) {
+    print("tuple-index-error");
+}
+dict d = {1: "one"};
+try {
+    print(d[2]);
+} catch (KeyError e) {
+    print("dict-key-error");
+}
+print(a[1]);
+print(t[0]);
+print(d[1]);
+print("done");

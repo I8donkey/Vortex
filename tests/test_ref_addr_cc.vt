@@ -1,0 +1,90 @@
+# Reference aliases and address variables across scopes and types.
+int a = 1;
+int ~r = a;
+r = 2;
+print(a);
+int ~r2 = r;
+r2 += 3;
+print(a);
+
+int @p = a;
+~p = 10;
+print(a);
+print(~p);
+
+int b = 20;
+p = @b;
+~p += 5;
+print(a);
+print(b);
+
+int @q = @a;
+~q += 7;
+print(a);
+
+int @pp = p;
+print(~~pp);
+~~pp = 30;
+print(b);
+int @copy = ~@p;
+~copy += 2;
+print(b);
+
+str s = "hi";
+str ~sr = s;
+sr = "yo";
+print(s);
+s += "!";
+print(s);
+str @sp = s;
+~sp = "ok";
+~sp += "?";
+print(s);
+
+float f = 2.5;
+float ~fr = f;
+fr += 1.5;
+print(f);
+float @fp = f;
+~fp *= 2.0;
+print(f);
+
+bool flag = true;
+bool ~br = flag;
+br = false;
+print(flag);
+
+int gval = 4;
+def exercise() {
+    int ~gr = gval;
+    gr += 1;
+
+    int local = 7;
+    int ~lr = local;
+    lr += 2;
+    print(local);
+
+    int @lp = local;
+    ~lp += 3;
+    print(local);
+
+    int param = 11;
+    int ~pr = param;
+    pr += 4;
+    print(param);
+}
+exercise();
+print(gval);
+
+int cv = 40;
+int ~cr = cv;
+object read_alias = lambda() { return cr; };
+cv = 42;
+print(read_alias());
+object bump_alias = lambda() { cr += 1; };
+bump_alias();
+print(cv);
+int @cp = cv;
+object read_addr = lambda() { return ~cp; };
+print(read_addr());
+print("done");

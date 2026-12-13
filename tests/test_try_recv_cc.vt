@@ -1,0 +1,25 @@
+import thread;
+
+object ch = thread.channel(2);
+object empty = thread.try_recv(ch);
+print(empty);
+if (empty == None) { print("none-eq"); }
+if (empty) { print("bad-empty"); } else { print("empty-false"); }
+thread.send(ch, 42);
+object got = thread.try_recv(ch);
+print(got);
+if (got == None) { print("bad-none"); } else { print("value-present"); }
+print(got + 1);
+print(got == 42);
+print(None == None);
+print(None == 0);
+print(None != 0);
+thread.send(ch, 0);
+object zero = thread.try_recv(ch);
+print(zero);
+print(zero == None);
+def returns_none() { return None; }
+object nv = returns_none();
+print(nv);
+print(nv == None);
+print("done");

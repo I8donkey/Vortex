@@ -76,10 +76,14 @@ static bool block_has_term(llvm::BasicBlock* bb) {
 }
 
 // ==================== operator 重载辅助 ====================
-// 重载表 key（与解释器口径一致）：一元 "op#T"，二元 "op#T#U"
+static std::string canon_type_name(const std::string& n);
+
+// Overload key matching the interpreter: op#form#Type[#RightType].
 static std::string op_key(const std::string& op, const std::string& lt,
-                          const std::string& rt, bool unary) {
-    return unary ? (op + "#" + lt) : (op + "#" + lt + "#" + rt);
+                          const std::string& rt, char form) {
+    std::string key = op + "#" + form + "#" + canon_type_name(lt);
+    if (form == 'b' || form == 'x') key += "#" + canon_type_name(rt);
+    return key;
 }
 
 // 类型名规范化：把别名映射为解释器使用的基础类型名（class 名原样保留）
@@ -132,18 +136,28 @@ static bool is_builtin_error_type(const std::string& n) {
 // ==================== 静态类型 ====================
 enum class VType {
     Int,
+    UInt,
     Float,
     Bool,
     Str,
+    Bin,
+    Json,
+    Char,
+    Unichar,
     List,
     StrList,
     StrListList,
     Dict,
     Set,
+    UndSet,
+    Stack,
+    Queue,
     Pair,
     Tuple,
     Object,
     Ref,
+    Optional,
+    None,
     Closure,
     ExtFloat,
     Void
@@ -158,6 +172,31 @@ struct LVal {
     std::string obj_class;  // type==Object 时的静态类名（供字段/方法静态解析）
     std::string
         type_desc;  // type() 用的静态类型描述（元组等；空 = 由类型推导）
+    // For Ref values: pointee types from the immediate target outward.
+    // E.g. @int -> {Int}; @address_var -> {Ref, Int}.
+    std::vector<VType> ref_chain;
+    // Lambda AST when this slot was initialized with a lambda expression.
+    const LambdaExpr* lambda = nullptr;
+    // True for const bindings; Ref values carry the ultimate target's flag.
+    bool is_const = false;
+    bool ref_const = false;
+    // Element type for typed homogeneous lists (StrList etc.).
+    VType elem_type = VType::Void;
+    // Element parameters: pair=(first,second), tuple=(fields),
+    // dict=(key,value).
+    std::vector<VType> elem_params;
+    // Per-element source types for heterogeneous list literals (JSON).
+    std::vector<VType> elem_arg_types;
+    // Optional runtime "deleted by del ~p" flag associated with this slot.
+    llvm::Value* deleted_slot = nullptr;
+    // Address expression carries the target's deletion flag through @/~.
+    llvm::Value* ref_deleted_slot = nullptr;
+    // Dynamic flag on a loaded value: print as None after del ~address.
+    llvm::Value* deleted_dynamic = nullptr;
+    // Shared per-name liveness flag used by closure captures.
+    llvm::Value* live_slot = nullptr;
+    // True after `del name`; lookup skips it but redeclaration can reuse slot.
+    bool binding_deleted = false;
 };
 
 // ==================== 代码生成器 ====================
@@ -182,6 +221,8 @@ class Gen {
 
     // 当前函数的变量表: name -> (type, alloca 指针)
     std::vector<std::unordered_map<std::string, LVal>> scopes_;
+    // scopes_ indices that belong to function/lambda bodies (not blocks).
+    std::vector<size_t> function_scope_indices_;
     // 是否位于顶层(全局)作用域：为 true
     // 时变量提升为模块全局，供函数跨作用域访问
     bool top_level_ = false;
@@ -189,7 +230,33 @@ class Gen {
     VType fn_ret_ = VType::Void;
     // 每函数推断出的返回类型（key=LLVM 函数名，如用户模块 "foo.add"）
     std::unordered_map<std::string, VType> fn_ret_map_;
+    // 每函数的形参底型（key 同上）。在生成函数体之前预注册，使调用点可以
+    // 按签名转换实参（例如未标注的参数默认 i64，而字符串实参是 ptr）。
+    std::unordered_map<std::string, std::vector<VType>> fn_param_types_;
+    // Generic element/field types for parameters and return values.
+    std::unordered_map<std::string, std::vector<std::vector<VType>>>
+        fn_param_elem_params_;
+    std::unordered_map<std::string, std::vector<VType>> fn_ret_elem_params_;
+    // 与 fn_param_types_ 平行：该形参是否未写类型（可由调用点/用法反推）。
+    std::unordered_map<std::string, std::vector<bool>> fn_param_unknown_;
+    // Top-level function declarations retain default-value AST nodes.
+    std::unordered_map<std::string, const FunctionDefStmt*> fn_defs_;
+    std::unordered_set<std::string> deleted_fns_;
+    std::unordered_map<const LambdaExpr*, VType> lambda_ret_types_;
+    std::unordered_map<const LambdaExpr*, std::vector<VType>> lambda_param_types_;
+    // Contextual element-type hints supplied before generating a lambda body.
+    std::unordered_map<const LambdaExpr*, std::vector<VType>> lambda_param_hints_;
+    // Variable name -> lambda initializers observed during the scan pass.
+    std::unordered_map<std::string, std::vector<const LambdaExpr*>>
+        lambda_var_decls_;
+    // Lightweight top-level variable types for default expressions.
+    std::unordered_map<std::string, VType> top_level_types_;
+    // 调用点扫描期间所在的函数定义（用于从函数体用法反推形参类型）。
+    const FunctionDefStmt* scan_fn_ = nullptr;
     llvm::Function* cur_fn_ = nullptr;
+    // Stack of loop continuation and exit blocks for break/continue.
+    std::vector<llvm::BasicBlock*> continue_blocks_;
+    std::vector<llvm::BasicBlock*> break_blocks_;
     // lambda 序列号（生成唯一匿名函数名）
     int lam_seq_ = 0;
     // 内建函数表
@@ -229,6 +296,17 @@ class Gen {
     LVal gen_obj_field_read(const LVal& obj, const std::string& member);
     // 把实参规整为目标形参类型
     llvm::Value* coerce_arg(LVal v, VType target);
+    // Bind positional and keyword arguments and emit omitted defaults.
+    // `param_offset` skips an implicit receiver parameter.
+    struct BoundArg {
+        LVal value;
+        size_t param_index = 0;
+    };
+    std::vector<BoundArg> bind_call_args(
+        const std::vector<std::unique_ptr<ParamDecl>>& params,
+        const std::vector<ExprPtr>& positional,
+        const std::vector<std::pair<std::string, ExprPtr>>& kwargs,
+        size_t param_offset, const std::string& owner_desc);
     // 把值规整为字符串值（raise 的消息 / 字符串拼接复用）
     llvm::Value* to_vstr(LVal v);
     // 常量 C 字符串 -> VStr*
@@ -241,17 +319,18 @@ class Gen {
     void collect_operators();
     // 类型名 -> VType（class 名 -> Object）
     VType type_from_name(const std::string& n) const;
+    VType param_type(const ParamDecl& p);
     // LVal 的静态类型名（class 实例 -> 类名，其余 -> 基础类型名；未知 -> ""）
     std::string lval_type_name(const LVal& v) const;
     // operator 函数名（唯一、可打印）
     std::string op_fn_name(const OperatorDeclStmt* od) const;
     // 生成一个 operator 函数
     void gen_operator_fn(const OperatorDeclStmt* od);
-    // 查找重载：精确匹配 (lt, rt)，再沿左/右操作数的类父链回退
+    // Look up an overload by declaration form, then class ancestry.
     const OperatorDeclStmt* find_operator_decl(const std::string& op,
                                                const std::string& lt,
                                                const std::string& rt,
-                                               bool unary) const;
+                                               char form) const;
     // 调用重载：构造实参并按声明返回类型收尾
     LVal call_operator_fn(const OperatorDeclStmt* od, const LVal& l,
                           const LVal& r);
@@ -299,6 +378,8 @@ class Gen {
     // 表达式/语句生成
     LVal gen_expr(const Expr* e);
     void gen_stmt(const Stmt* s);
+    void gen_const_decl(const ConstDeclStmt* s);
+    void gen_del(const DelStmt* s);
     void gen_block(const std::vector<StmtPtr>& body);
     // 闭包（P3）：生成 lambda 匿名函数并构造闭包值
     LVal gen_lambda(const LambdaExpr* le);
@@ -308,6 +389,10 @@ class Gen {
     llvm::AllocaInst* make_alloca(VType t, llvm::Function* f, const char* nm);
     llvm::Type* llvm_type(VType t) const;
     bool lookup_var(const std::string& n, LVal& out) const;
+    // Lazily allocate the deletion flag for an addressable binding.
+    llvm::Value* ensure_deleted_flag(const std::string& name, LVal& target);
+    // Ensure a binding has a shared liveness flag for closure captures.
+    llvm::Value* ensure_live_flag(const std::string& name, LVal& target);
 
     // 二进制运算
     LVal gen_binop(const BinaryOpExpr* b);
@@ -318,14 +403,30 @@ class Gen {
     LVal gen_call(const CallExpr* c);
     // 输出一个值到 stdout
     void emit_any(LVal v);
+    void emit_any_live(LVal v);
     // 把值规整为 i64 槽位（布尔零扩展、浮点按位拷贝）
     llvm::Value* to_i64(LVal v);
+    // Convert a scalar value to a runtime string pointer.
+    llvm::Value* to_str_value(LVal v);
+    // Convert any dynamically typed value to the i1 condition used by branches.
+    llvm::Value* gen_truthiness(const LVal& v);
+    // Emit a compound assignment into an i64-backed object/container slot.
+    llvm::Value* gen_i64_compound(const std::string& op, llvm::Value* old,
+                                  llvm::Value* rhs, const std::string& tag);
     // 用户函数推断返回类型（P1 简化：返回最后 return 的类型/当前记录）
     VType fn_ret_of(const std::string& fnname);
+    // 第一遍扫描顶层函数：登记形参类型、显式返回类型，并为 auto/def 函数
+    // 迭代推断返回类型。这样前向调用和跨模块调用都能取得正确签名。
+    void register_top_level_signatures();
+    // 扫描所有调用点，用实参类型反推未标注形参的底型（如字符串参数）。
+    void scan_calls_in_stmt(const Stmt* s);
+    void scan_calls_in_expr(const Expr* e);
+    void note_call(const CallExpr* c);
     // 静态推断一个表达式的大致类型（供函数返回类型推断；不发射代码）
     VType infer_expr_type(const Expr* e);
     // 推断函数的返回类型（遍历 return 语句），未知→Int
     VType infer_fn_ret(const FunctionDefStmt* fd);
+    VType infer_block_ret(const std::vector<StmtPtr>& body);
     // 收集可用于"did you mean"的标识符候选（作用域 + 内建 + 常见模块名）
     std::vector<std::string> ident_candidates() const;
 
@@ -346,6 +447,7 @@ class Gen {
 llvm::Type* Gen::llvm_type(VType t) const {
     switch (t) {
         case VType::Int:
+        case VType::UInt:
             return B->getInt64Ty();
         case VType::Float:
             return B->getDoubleTy();
@@ -353,6 +455,13 @@ llvm::Type* Gen::llvm_type(VType t) const {
             return B->getInt1Ty();
         case VType::Str:
             return B->getPtrTy();  // VStr*
+        case VType::Bin:
+            return B->getPtrTy();  // VBin*
+        case VType::Json:
+            return B->getPtrTy();  // canonical JSON text (VStr*)
+        case VType::Char:
+        case VType::Unichar:
+            return B->getInt64Ty();
         case VType::List:
             return B->getPtrTy();  // VList*
         case VType::StrList:
@@ -362,7 +471,11 @@ llvm::Type* Gen::llvm_type(VType t) const {
         case VType::Dict:
             return B->getPtrTy();  // VDict*
         case VType::Set:
-            return B->getPtrTy();  // VList* (集合复用)
+        case VType::UndSet:
+            return B->getPtrTy();  // VList* (sets reuse the runtime list)
+        case VType::Stack:
+        case VType::Queue:
+            return B->getPtrTy();  // VList*（栈/队列复用动态数组）
         case VType::Pair:
             return B->getPtrTy();  // VPair*
         case VType::Tuple:
@@ -373,8 +486,14 @@ llvm::Type* Gen::llvm_type(VType t) const {
             return B->getPtrTy();  // VStr*（规范十进制文本）
         case VType::Closure:
             return B->getPtrTy();  // RT_Closure*
+        case VType::Ref:
+            return B->getPtrTy();  // address of a variable slot
+        case VType::Optional:
+            return B->getPtrTy();  // nullable boxed channel value
         case VType::Void:
             return B->getVoidTy();
+        case VType::None:
+            return B->getInt64Ty();
     }
     return B->getVoidTy();
 }
@@ -435,6 +554,9 @@ llvm::DIType* Gen::dbg_dtype(VType t) {
     switch (t) {
         case VType::Int:
             return DB->createBasicType("int", 64, llvm::dwarf::DW_ATE_signed);
+        case VType::UInt:
+            return DB->createBasicType("uint", 64,
+                                       llvm::dwarf::DW_ATE_unsigned);
         case VType::Float:
             return DB->createBasicType("float", 64, llvm::dwarf::DW_ATE_float);
         case VType::Bool:
@@ -481,12 +603,48 @@ llvm::Value* Gen::decl_vor(const char* name, VType ret,
 bool Gen::lookup_var(const std::string& n, LVal& out) const {
     for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
         auto f = it->find(n);
-        if (f != it->end()) {
+        if (f != it->end() && !f->second.binding_deleted) {
             out = f->second;
             return true;
         }
     }
     return false;
+}
+
+llvm::Value* Gen::ensure_deleted_flag(const std::string& name, LVal& target) {
+    if (target.deleted_slot) return target.deleted_slot;
+    if (!target.slot) return nullptr;
+    llvm::Value* flag = make_alloca(VType::Bool, cur_bb()->getParent(),
+                                    ("deleted_" + name).c_str());
+    B->CreateStore(B->getFalse(), flag);
+    target.deleted_slot = flag;
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+        auto found = it->find(name);
+        if (found != it->end()) {
+            found->second.deleted_slot = flag;
+            break;
+        }
+    }
+    return flag;
+}
+
+llvm::Value* Gen::ensure_live_flag(const std::string& name, LVal& target) {
+    if (target.live_slot) return target.live_slot;
+    llvm::Function* F =
+        top_level_ && cur_fn_ ? cur_fn_ : cur_bb()->getParent();
+    if (!F) return nullptr;
+    llvm::Value* flag =
+        make_alloca(VType::Bool, F, ("live_" + name).c_str());
+    B->CreateStore(B->getTrue(), flag);
+    target.live_slot = flag;
+    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+        auto found = it->find(name);
+        if (found != it->end()) {
+            found->second.live_slot = flag;
+            break;
+        }
+    }
+    return flag;
 }
 
 llvm::AllocaInst* Gen::make_alloca(VType t, llvm::Function* f, const char* nm) {
@@ -503,6 +661,11 @@ LVal Gen::gen_expr(const Expr* e) {
             auto* l = static_cast<const LiteralExpr*>(e);
             switch (l->lit_kind) {
                 case LiteralExpr::LitKind::Int:
+                    // Hex literals carry unsigned semantics in the
+                    // interpreter (e.g. 0xFFFFFFFFFFFFFFFF).
+                    if (l->str_val.size() >= 2 && l->str_val[0] == '0' &&
+                        (l->str_val[1] == 'x' || l->str_val[1] == 'X'))
+                        return {VType::UInt, B->getInt64(l->int_val)};
                     return {VType::Int, B->getInt64(l->int_val)};
                 case LiteralExpr::LitKind::Float:
                     return {VType::Float, llvm::ConstantFP::get(
@@ -519,6 +682,10 @@ LVal Gen::gen_expr(const Expr* e) {
                 }
                 case LiteralExpr::LitKind::Bool:
                     return {VType::Bool, B->getInt1(l->bool_val)};
+                case LiteralExpr::LitKind::Char:
+                    return {VType::Char, B->getInt64(l->char_val & 0xFF)};
+                case LiteralExpr::LitKind::Unichar:
+                    return {VType::Unichar, B->getInt64(l->char_val)};
                 case LiteralExpr::LitKind::String: {
                     llvm::Value* fn =
                         decl_vor("vor_str_from_cstr", VType::Str, {VType::Str});
@@ -532,6 +699,8 @@ LVal Gen::gen_expr(const Expr* e) {
                 default:
                     break;
             }
+            if (l->lit_kind == LiteralExpr::LitKind::None)
+                return {VType::None, B->getInt64(0)};
             break;
         }
         case ExprKind::Identifier: {
@@ -568,16 +737,67 @@ LVal Gen::gen_expr(const Expr* e) {
                     "'" + iname + "' was not declared in this scope" +
                     vortex::suggest::did_you_mean(iname, ident_candidates()));
             }
-            // 有 alloca 槽则每次重新 load，保证读到最新值
-            if (v.slot)
-                return {v.type, B->CreateLoad(llvm_type(v.type), v.slot),
-                        nullptr, VType::Void, v.obj_class};
+            // Reload through the slot on every read so aliases and assignments
+            // are observed immediately. Preserve Ref pointee metadata.
+            if (v.slot) {
+                LVal loaded{v.type, B->CreateLoad(llvm_type(v.type), v.slot),
+                            nullptr, v.ref_pointee, v.obj_class, v.type_desc};
+                loaded.ref_chain = v.ref_chain;
+                loaded.is_const = v.is_const;
+                loaded.ref_const = v.ref_const;
+                loaded.lambda = v.lambda;
+                loaded.elem_type = v.elem_type;
+                loaded.elem_params = v.elem_params;
+                loaded.elem_arg_types = v.elem_arg_types;
+                loaded.deleted_slot = v.deleted_slot;
+                loaded.ref_deleted_slot = v.ref_deleted_slot;
+                loaded.live_slot = v.live_slot;
+                if (v.live_slot) {
+                    llvm::Value* alive = B->CreateLoad(
+                        B->getInt1Ty(), v.live_slot, "capture.alive");
+                    llvm::BasicBlock* okay = llvm::BasicBlock::Create(
+                        B->getContext(), "capture.ok", cur_bb()->getParent());
+                    llvm::BasicBlock* gone = llvm::BasicBlock::Create(
+                        B->getContext(), "capture.gone", cur_bb()->getParent());
+                    B->CreateCondBr(alive, okay, gone);
+                    B->SetInsertPoint(gone);
+                    B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_throw_typed", VType::Void,
+                            {VType::Str, VType::Str})),
+                        {vstr_const("RuntimeError"),
+                         vstr_const("Undefined variable: '" + iname + "'")});
+                    B->CreateUnreachable();
+                    B->SetInsertPoint(okay);
+                }
+                if (v.deleted_slot)
+                    loaded.deleted_dynamic = B->CreateLoad(
+                        B->getInt1Ty(), v.deleted_slot, "var.is_deleted");
+                return loaded;
+            }
             return v;
         }
         case ExprKind::Cast: {
             auto* ce = static_cast<const CastExpr*>(e);
             std::string t = ce->target_type;
             LVal sv = gen_expr(ce->value.get());
+            // bin(x): strings are copied byte-wise; integers become their
+            // 8-byte little-endian representation.
+            if (t == "bin") {
+                if (sv.type == VType::Bin) return sv;
+                if (sv.type == VType::Str) {
+                    llvm::Value* fn = decl_vor("vor_bin_from_str", VType::Bin,
+                                               {VType::Str});
+                    return {VType::Bin,
+                            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                          {sv.val})};
+                }
+                llvm::Value* fn = decl_vor("vor_bin_from_i64", VType::Bin,
+                                           {VType::Int});
+                return {VType::Bin,
+                        B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                      {to_i64(sv)})};
+            }
             // 精确十进制转换（与解释器口径一致）
             if (sv.type == VType::ExtFloat) {
                 if (t == "extfloat") return sv;
@@ -633,6 +853,10 @@ LVal Gen::gen_expr(const Expr* e) {
             }
             if (t == "int" || t == "long") {
                 if (sv.type == VType::Int) return sv;
+                if (sv.type == VType::UInt)
+                    return {VType::Int, sv.val};
+                if (sv.type == VType::Char || sv.type == VType::Unichar)
+                    return {VType::Int, sv.val};
                 if (sv.type == VType::Bool)
                     return {VType::Int, B->CreateZExt(sv.val, B->getInt64Ty())};
                 if (sv.type == VType::Float)
@@ -646,6 +870,24 @@ LVal Gen::gen_expr(const Expr* e) {
                                           {sv.val})};
                 }
                 return {VType::Int, to_i64(sv)};
+            }
+            if (t == "uint" || t == "ulong" || t == "ushort") {
+                if (sv.type == VType::UInt) return sv;
+                if (sv.type == VType::Str) {
+                    llvm::Value* fn = decl_vor("vor_cast_u64", VType::UInt,
+                                               {VType::Str});
+                    return {VType::UInt,
+                            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                          {sv.val})};
+                }
+                llvm::Value* iv = to_i64(sv);
+                if (t == "ushort")
+                    iv = B->CreateAnd(iv, B->getInt64(0xFFFF), "u16.cast");
+                else if (t == "uint")
+                    iv = B->CreateZExt(
+                        B->CreateTrunc(iv, B->getInt32Ty(), "u32.trunc"),
+                        B->getInt64Ty(), "u32.cast");
+                return {VType::UInt, iv};
             }
             if (t == "float" || t == "double") {
                 if (sv.type == VType::Float) return sv;
@@ -663,16 +905,54 @@ LVal Gen::gen_expr(const Expr* e) {
                         B->CreateSIToFP(to_i64(sv), B->getDoubleTy())};
             }
             if (t == "bool")
-                return {VType::Bool,
-                        B->CreateICmpNE(to_i64(sv), B->getInt64(0))};
-            if (t == "str") {
+                return {VType::Bool, gen_truthiness(sv)};
+            if (t == "char" || t == "unichar") {
+                llvm::Value* iv = to_i64(sv);
+                if (t == "char")
+                    iv = B->CreateAnd(iv, B->getInt64(0xFF), "char.byte");
+                return {t == "char" ? VType::Char : VType::Unichar, iv};
+            }
+            if (t == "str" || t == "unistr") {
                 if (sv.type == VType::Str) return sv;
+                if (sv.type == VType::Bin)
+                    return {VType::Str,
+                            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                              "vor_bin_decode", VType::Str,
+                                              {VType::Bin})),
+                                          {sv.val})};
+                if (sv.type == VType::None || sv.type == VType::Void) {
+                    llvm::Value* fn = decl_vor(
+                        "vor_str_from_cstr", VType::Str, {VType::Str});
+                    return {VType::Str,
+                            B->CreateCall(
+                                llvm::cast<llvm::Function>(fn),
+                                {B->CreateGlobalString("None", "str_none")})};
+                }
+                if (sv.type == VType::Char || sv.type == VType::Unichar) {
+                    llvm::Value* fn = decl_vor(
+                        sv.type == VType::Char ? "vor_char_to_str"
+                                               : "vor_unichar_to_str",
+                        VType::Str, {VType::Int});
+                    return {VType::Str,
+                            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                          {sv.val})};
+                }
                 llvm::Value* fn = nullptr;
                 if (sv.type == VType::Int)
                     fn = decl_vor("vor_i64_to_str", VType::Str, {VType::Int});
+                else if (sv.type == VType::UInt)
+                    fn = decl_vor("vor_u64_to_str", VType::Str, {VType::UInt});
                 else if (sv.type == VType::Float)
                     fn = decl_vor("vor_double_to_str", VType::Str,
                                   {VType::Float});
+                else if (sv.type == VType::List ||
+                         sv.type == VType::StrList ||
+                         sv.type == VType::Stack ||
+                         sv.type == VType::Queue || sv.type == VType::Set ||
+                         sv.type == VType::UndSet ||
+                         sv.type == VType::Dict ||
+                         sv.type == VType::Pair || sv.type == VType::Tuple)
+                    return {VType::Str, to_vstr(sv)};
                 else
                     fn = decl_vor("vor_bool_to_str", VType::Str, {VType::Int});
                 return {VType::Str,
@@ -686,11 +966,6 @@ LVal Gen::gen_expr(const Expr* e) {
             return gen_binop(static_cast<const BinaryOpExpr*>(e));
         case ExprKind::UnaryOp: {
             auto* u = static_cast<const UnaryOpExpr*>(e);
-            if (u->postfix)
-                throw std::runtime_error(
-                    "postfix operators are not supported by vtcc; run this "
-                    "script with "
-                    "the interpreter");
             if (u->op == "@") {
                 // @x：取变量槽地址，返回 Ref
                 if (u->operand->kind != ExprKind::Identifier) break;
@@ -701,26 +976,72 @@ LVal Gen::gen_expr(const Expr* e) {
                     LVal ref;
                     ref.type = VType::Ref;
                     ref.val = t.slot;
-                    ref.ref_pointee = t.type;
+                    if (t.type == VType::Ref) {
+                        ref.ref_pointee = VType::Ref;
+                        ref.ref_chain.push_back(VType::Ref);
+                        ref.ref_chain.insert(ref.ref_chain.end(),
+                                             t.ref_chain.begin(),
+                                             t.ref_chain.end());
+                        ref.ref_const = t.ref_const;
+                    } else {
+                        ref.ref_pointee = t.type;
+                        ref.ref_chain.push_back(t.type);
+                        ref.ref_const = t.is_const;
+                    }
+                    ref.ref_deleted_slot = ensure_deleted_flag(anm, t);
                     return ref;
                 }
                 break;
             }
             if (u->op == "~") {
-                // ~：对 Ref 解引用读取；否则按位取反
+                // ~: dereference a Ref; otherwise bitwise complement.
                 LVal v = gen_expr(u->operand.get());
-                if (v.type == VType::Ref && v.ref_pointee != VType::Void)
-                    return {v.ref_pointee,
-                            B->CreateLoad(llvm_type(v.ref_pointee), v.val)};
-                if (v.type == VType::Int)
-                    return {VType::Int, B->CreateXor(v.val, B->getInt64(-1))};
+                if (v.type == VType::Ref && v.ref_pointee != VType::Void) {
+                    if (v.ref_pointee == VType::Ref) {
+                        // The target itself is an address variable: one load
+                        // yields its stored address, preserving Ref metadata.
+                        llvm::Value* addr =
+                            B->CreateLoad(B->getPtrTy(), v.val, "ref.addr");
+                        LVal out{VType::Ref, addr, nullptr, VType::Void};
+                        out.ref_deleted_slot = v.ref_deleted_slot;
+                        if (!v.ref_chain.empty()) {
+                            out.ref_chain.assign(v.ref_chain.begin() + 1,
+                                                 v.ref_chain.end());
+                            if (!out.ref_chain.empty())
+                                out.ref_pointee = out.ref_chain.front();
+                        }
+                        return out;
+                    }
+                    LVal out{v.ref_pointee,
+                             B->CreateLoad(llvm_type(v.ref_pointee), v.val)};
+                    if (v.ref_deleted_slot)
+                        out.deleted_dynamic = B->CreateLoad(
+                            B->getInt1Ty(), v.ref_deleted_slot,
+                            "deref.is_deleted");
+                    return out;
+                }
+                if (v.type == VType::Int || v.type == VType::UInt)
+                    return {v.type,
+                            B->CreateXor(v.val, B->getInt64(-1))};
                 break;
             }
-            LVal v = gen_expr(u->operand.get());
-            // 用户自定义一元运算符优先（任意允许的运算符可作前缀一元，如 `>x`）
+            // Postfix operators need the original storage so that mutations
+            // through the parameter are visible in the caller.
+            LVal v;
+            if (u->postfix && u->operand->kind == ExprKind::Identifier) {
+                LVal storage;
+                const std::string& nm =
+                    static_cast<const IdentifierExpr*>(u->operand.get())->name;
+                if (lookup_var(nm, storage) && storage.slot) v = storage;
+            }
+            if (!v.val) v = gen_expr(u->operand.get());
+            const char form = u->postfix ? 's' : 'p';
             if (const OperatorDeclStmt* od =
-                    find_operator_decl(u->op, lval_type_name(v), "", true))
+                    find_operator_decl(u->op, lval_type_name(v), "", form))
                 return call_operator_fn(od, v, LVal{VType::Void, nullptr});
+            if (u->postfix)
+                throw std::runtime_error("unknown postfix operator '" + u->op +
+                                         "'");
             if (v.type == VType::ExtFloat) {
                 if (u->op == "+") return v;
                 if (u->op == "-")
@@ -744,6 +1065,9 @@ LVal Gen::gen_expr(const Expr* e) {
             if (u->op == "-") {
                 if (v.type == VType::Int)
                     return {VType::Int, B->CreateNeg(v.val)};
+                if (v.type == VType::UInt)
+                    // value_neg(UInt) returns a signed int in the interpreter.
+                    return {VType::Int, B->CreateNeg(v.val)};
                 if (v.type == VType::Float)
                     return {VType::Float, B->CreateFNeg(v.val)};
             }
@@ -751,32 +1075,119 @@ LVal Gen::gen_expr(const Expr* e) {
         }
         case ExprKind::AssignOp: {
             auto* a = static_cast<const AssignOpExpr*>(e);
-            // 实例字段赋值 p.x = v
-            if (a->target->kind == ExprKind::MemberAccess && a->op == "=") {
+            // Instance field assignment, including compound assignment used
+            // by postfix operator bodies such as `a.v += 1`.
+            if (a->target->kind == ExprKind::MemberAccess) {
                 auto* m = static_cast<const MemberAccessExpr*>(a->target.get());
                 LVal obj = gen_expr(m->object.get());
                 if (obj.type == VType::Object) {
                     LVal v = gen_expr(a->value.get());
-                    llvm::Value* iv =
-                        (v.type == VType::Float)
-                            ? B->CreateFPToSI(v.val, B->getInt64Ty(), "f2i")
-                            : v.val;
+                    llvm::Value* iv = to_i64(v);
+                    if (v.type == VType::Float)
+                        iv = B->CreateFPToSI(v.val, B->getInt64Ty(), "f2i");
+                    if (a->op != "=") {
+                        llvm::Function* getFn = llvm::cast<llvm::Function>(
+                            declare_runtime("vor_obj_get", B->getInt64Ty(),
+                                            {B->getPtrTy(), B->getPtrTy()}));
+                        llvm::Value* old = B->CreateCall(
+                            getFn, {obj.val, cstr(m->member)}, "field.old");
+                        iv = gen_i64_compound(a->op, old, iv, "field");
+                    }
                     llvm::Function* setFn =
                         llvm::cast<llvm::Function>(declare_runtime(
                             "vor_obj_set", B->getVoidTy(),
                             {B->getPtrTy(), B->getPtrTy(), B->getInt64Ty()}));
                     B->CreateCall(setFn, {obj.val, cstr(m->member), iv});
-                    return v;
+                    return {VType::Int, iv};
                 }
             }
-            // dict 下标赋值 d[k] = v
-            if (a->target->kind == ExprKind::Subscript && a->op == "=") {
+            // Container subscript assignment and integer compound assignment.
+            if (a->target->kind == ExprKind::Subscript) {
                 auto* sub = static_cast<const SubscriptExpr*>(a->target.get());
                 LVal obj = gen_expr(sub->object.get());
+                if (obj.type == VType::Str) {
+                    LVal idx = gen_expr(sub->index.get());
+                    LVal v = gen_expr(a->value.get());
+                    std::string recv_name;
+                    llvm::Value* slot = nullptr;
+                    if (sub->object->kind == ExprKind::Identifier) {
+                        recv_name = static_cast<const IdentifierExpr*>(
+                                         sub->object.get())
+                                         ->name;
+                        LVal target;
+                        if (lookup_var(recv_name, target) && target.slot)
+                            slot = target.slot;
+                    }
+                    if (a->op != "=")
+                        throw std::runtime_error(
+                            "compound assignment to a string index is not "
+                            "supported by vtcc");
+                    llvm::Value* r = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_str_set_char", VType::Str,
+                            {VType::Str, VType::Int, VType::Int})),
+                        {obj.val, to_i64(idx), to_i64(v)});
+                    if (slot) B->CreateStore(r, slot);
+                    return {VType::Int, to_i64(v)};
+                }
+                if (obj.type == VType::Bin) {
+                    LVal idx = gen_expr(sub->index.get());
+                    LVal v = gen_expr(a->value.get());
+                    llvm::Value* rhs = to_i64(v);
+                    llvm::Value* result = rhs;
+                    if (a->op != "=") {
+                        llvm::Function* getFn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_bin_get", VType::Int,
+                                     {VType::Bin, VType::Int}));
+                        llvm::Value* old = B->CreateCall(
+                            getFn, {obj.val, to_i64(idx)}, "bin.old");
+                        result = gen_i64_compound(a->op, old, rhs, "bin");
+                    }
+                    llvm::Function* setFn = llvm::cast<llvm::Function>(
+                        decl_vor("vor_bin_set", VType::Void,
+                                 {VType::Bin, VType::Int, VType::Int}));
+                    B->CreateCall(setFn,
+                                  {obj.val, to_i64(idx), result});
+                    return {VType::Int, result};
+                }
+                if (obj.type == VType::List) {
+                    LVal idx = gen_expr(sub->index.get());
+                    LVal v = gen_expr(a->value.get());
+                    llvm::Value* rhs = to_i64(v);
+                    llvm::Value* result = rhs;
+                    if (a->op != "=") {
+                        llvm::Function* getFn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_list_get", VType::Int,
+                                     {VType::List, VType::Int}));
+                        llvm::Value* old = B->CreateCall(
+                            getFn, {obj.val, idx.val}, "elem.old");
+                        result = gen_i64_compound(a->op, old, rhs, "elem");
+                    }
+                    llvm::Function* setFn = llvm::cast<llvm::Function>(
+                        decl_vor("vor_list_set", VType::Void,
+                                 {VType::List, VType::Int, VType::Int}));
+                    B->CreateCall(setFn, {obj.val, idx.val, result});
+                    return {VType::Int, result};
+                }
                 if (obj.type == VType::Dict) {
                     LVal idx = gen_expr(sub->index.get());
                     LVal v = gen_expr(a->value.get());
                     const bool ks = (idx.type == VType::Str);
+                    if (a->op != "=") {
+                        llvm::Function* getFn = llvm::cast<llvm::Function>(
+                            decl_vor(ks ? "vor_dict_get_str"
+                                        : "vor_dict_get_int",
+                                     VType::Int,
+                                     ks ? std::vector<VType>{VType::Dict,
+                                                             VType::Str}
+                                        : std::vector<VType>{VType::Dict,
+                                                             VType::Int}));
+                        llvm::Value* old = B->CreateCall(
+                            getFn, {obj.val, idx.val}, "elem.old");
+                        llvm::Value* rhs = to_i64(v);
+                        v.val = gen_i64_compound(a->op, old, rhs, "dict");
+                        v.type = VType::Int;
+                    }
                     if (v.type == VType::Str) {
                         llvm::Value* fn = decl_vor(
                             ks ? "vor_dict_set_str_vstr"
@@ -805,33 +1216,82 @@ LVal Gen::gen_expr(const Expr* e) {
             }
             llvm::Value* storePtr = nullptr;
             VType ptrType = VType::Void;
-            if (a->target->kind == ExprKind::Identifier) {
-                LVal target;
-                std::string nm =
-                    static_cast<const IdentifierExpr*>(a->target.get())->name;
-                if (!lookup_var(nm, target) || !target.slot) break;
-                storePtr = target.slot;
-                ptrType = target.type;
-            } else if (a->target->kind == ExprKind::UnaryOp) {
-                auto* tu = static_cast<const UnaryOpExpr*>(a->target.get());
-                if (tu->op != "~") break;
+            std::string assignName;
+        if (a->target->kind == ExprKind::Identifier) {
+            LVal target;
+            std::string nm =
+                static_cast<const IdentifierExpr*>(a->target.get())->name;
+            if (!lookup_var(nm, target))
+                throw std::runtime_error("undefined variable '" + nm +
+                                         "' in assignment");
+            if (!target.slot)
+                throw std::runtime_error("variable '" + nm +
+                                         "' is not assignable");
+            if (target.is_const)
+                throw std::runtime_error("cannot modify const variable '" +
+                                         nm + "'");
+            storePtr = target.slot;
+            ptrType = target.type;
+            assignName = nm;
+            if (target.deleted_slot)
+                B->CreateStore(B->getFalse(), target.deleted_slot);
+        } else if (a->target->kind == ExprKind::UnaryOp) {
+            auto* tu = static_cast<const UnaryOpExpr*>(a->target.get());
+            if (tu->op != "~") {
+                LVal target = gen_expr(a->target.get());
+                if (!target.val)
+                    throw std::runtime_error("invalid assignment target");
+                break;
+            }
                 LVal r = gen_expr(tu->operand.get());  // ~@x = v / ~r = v
                 if (r.type != VType::Ref || r.ref_pointee == VType::Void) break;
+                if (r.ref_const)
+                    throw std::runtime_error(
+                        "cannot modify value through const address");
                 storePtr = r.val;
                 ptrType = r.ref_pointee;
+                if (r.ref_deleted_slot)
+                    B->CreateStore(B->getFalse(), r.ref_deleted_slot);
             } else
                 break;
 
             LVal rvrhs = gen_expr(a->value.get());
-            llvm::Value* rhs =
-                rvrhs.val;  // RHS（内联对旧值的引用在本 store 前求值）
+            llvm::Value* rhs = nullptr;
+            if (rvrhs.type == VType::None && a->op == "=") {
+                // Assigning None clears scalar storage to zero; pointer slots
+                // become null and are falsy.
+                if (ptrType == VType::Bool)
+                    rhs = B->getFalse();
+                else if (ptrType == VType::Float)
+                    rhs = llvm::ConstantFP::get(B->getDoubleTy(), 0.0);
+                else
+                    rhs = llvm::Constant::getNullValue(llvm_type(ptrType));
+            } else {
+                rhs = rvrhs.val;
+            }
             bool isFloat = (ptrType == VType::Float);
+            const bool isUnsigned =
+                ptrType == VType::UInt || rvrhs.type == VType::UInt;
             if (isFloat && rvrhs.type == VType::Int)
                 rhs = B->CreateSIToFP(rvrhs.val, B->getDoubleTy(), "r.f");
+            else if (isFloat && rvrhs.type == VType::UInt)
+                rhs = B->CreateUIToFP(rvrhs.val, B->getDoubleTy(), "r.u2f");
+            else if (isFloat && rvrhs.type == VType::Bool)
+                rhs = B->CreateUIToFP(rvrhs.val, B->getDoubleTy(), "r.f");
             llvm::Value* toStore = rhs;
 
             if (a->op == "=") {
                 toStore = rhs;
+            } else if (a->op == "+=" && ptrType == VType::Str) {
+                // Text concatenation through an alias/address lvalue.
+                llvm::Value* oldStr =
+                    B->CreateLoad(llvm_type(VType::Str), storePtr);
+                llvm::Value* rhsStr =
+                    rvrhs.type == VType::Str ? rhs : to_vstr(rvrhs);
+                llvm::Function* fn = llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_concat", VType::Str, {VType::Str, VType::Str}));
+                toStore = B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                        {oldStr, rhsStr}, "str.concat");
             } else {
                 llvm::Value* old = B->CreateLoad(llvm_type(ptrType), storePtr);
                 if (a->op == "+=")
@@ -843,13 +1303,114 @@ LVal Gen::gen_expr(const Expr* e) {
                 else if (a->op == "*=")
                     toStore = isFloat ? B->CreateFMul(old, rhs)
                                       : B->CreateMul(old, rhs);
-                else if (a->op == "/=")
-                    toStore = isFloat ? B->CreateFDiv(old, rhs)
-                                      : B->CreateSDiv(old, rhs);
+                else if (a->op == "/=") {
+                    // "/" always produces a float in the interpreter. Keep
+                    // float slots converted, and integer slots receive the
+                    // truncated i64 representation used by their storage.
+                    llvm::Value* oldF =
+                        isFloat ? old : B->CreateSIToFP(old, B->getDoubleTy());
+                    llvm::Value* rhsF =
+                        rvrhs.type == VType::Float
+                            ? rhs
+                            : B->CreateSIToFP(to_i64(rvrhs), B->getDoubleTy());
+                    llvm::Value* div = B->CreateFDiv(oldF, rhsF, "fdiv");
+                    toStore = isFloat
+                                  ? div
+                                  : B->CreateFPToSI(div, B->getInt64Ty());
+                } else if (a->op == "//=") {
+                    if (isFloat) {
+                        llvm::Value* rhsF =
+                            rvrhs.type == VType::Float
+                                ? rhs
+                                : (rvrhs.type == VType::UInt
+                                       ? B->CreateUIToFP(rvrhs.val,
+                                                         B->getDoubleTy())
+                                       : B->CreateSIToFP(rvrhs.val,
+                                                         B->getDoubleTy()));
+                        llvm::Value* div = B->CreateFDiv(old, rhsF, "fdiv");
+                        llvm::Function* floorFn =
+                            llvm::cast<llvm::Function>(decl_vor(
+                                "vor_floor", VType::Int, {VType::Float}));
+                        llvm::Value* fl = B->CreateCall(floorFn, {div});
+                        toStore = B->CreateSIToFP(fl, B->getDoubleTy());
+                    } else if (isUnsigned) {
+                        llvm::Function* fn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_floordiv_u64", VType::UInt,
+                                     {VType::UInt, VType::UInt}));
+                        toStore = B->CreateCall(fn, {old, rhs}, "udiv");
+                    } else {
+                        llvm::Function* fn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_floordiv_i64", VType::Int,
+                                     {VType::Int, VType::Int}));
+                        toStore = B->CreateCall(fn, {old, rhs}, "floor.div");
+                    }
+                } else if (a->op == "%=") {
+                    if (isFloat) {
+                        llvm::Value* rhsF =
+                            rvrhs.type == VType::Float
+                                ? rhs
+                                : (rvrhs.type == VType::UInt
+                                       ? B->CreateUIToFP(rvrhs.val,
+                                                         B->getDoubleTy())
+                                       : B->CreateSIToFP(rvrhs.val,
+                                                         B->getDoubleTy()));
+                        toStore = B->CreateFRem(old, rhsF, "frem");
+                    } else if (isUnsigned) {
+                        llvm::Function* fn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_mod_u64", VType::UInt,
+                                     {VType::UInt, VType::UInt}));
+                        toStore = B->CreateCall(fn, {old, rhs}, "urem");
+                    } else {
+                        llvm::Function* fn = llvm::cast<llvm::Function>(
+                            decl_vor("vor_mod_i64", VType::Int,
+                                     {VType::Int, VType::Int}));
+                        toStore = B->CreateCall(fn, {old, rhs}, "rem");
+                    }
+                } else if (a->op == "**=") {
+                    llvm::Value* oldF =
+                        isFloat ? old : B->CreateSIToFP(old, B->getDoubleTy());
+                    llvm::Value* rhsF =
+                        rvrhs.type == VType::Float
+                            ? rhs
+                            : B->CreateSIToFP(to_i64(rvrhs), B->getDoubleTy());
+                    llvm::Function* powFn =
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_pow", VType::Float, {VType::Float, VType::Float}));
+                    llvm::Value* pw = B->CreateCall(powFn, {oldF, rhsF}, "pow");
+                    toStore = isFloat
+                                  ? pw
+                                  : B->CreateFPToSI(pw, B->getInt64Ty());
+                } else if (a->op == "&=")
+                    toStore = B->CreateAnd(old, rhs);
+                else if (a->op == "|=")
+                    toStore = B->CreateOr(old, rhs);
+                else if (a->op == "^=")
+                    toStore = B->CreateXor(old, rhs);
+                else if (a->op == "<<=")
+                    toStore = B->CreateShl(old, rhs);
+                else if (a->op == ">>=")
+                    toStore = B->CreateLShr(old, rhs);
                 else
                     toStore = rhs;
             }
             B->CreateStore(toStore, storePtr);
+            // Plain assignment replaces the dynamic signedness of the
+            // binding in the interpreter (e.g. `uint x; x = -1` becomes int).
+            // LLVM uses i64 for both, so only the metadata needs updating.
+            if (a->op == "=" && !assignName.empty() &&
+                (ptrType == VType::Int || ptrType == VType::UInt) &&
+                (rvrhs.type == VType::Int || rvrhs.type == VType::UInt) &&
+                rvrhs.type != ptrType) {
+                for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+                    auto fit = it->find(assignName);
+                    if (fit != it->end()) {
+                        fit->second.type = rvrhs.type;
+                        break;
+                    }
+                }
+                top_level_types_[assignName] = rvrhs.type;
+                ptrType = rvrhs.type;
+            }
             return {ptrType, toStore};
         }
         case ExprKind::Call:
@@ -860,24 +1421,49 @@ LVal Gen::gen_expr(const Expr* e) {
             llvm::Value* lst =
                 B->CreateCall(llvm::cast<llvm::Function>(ln), {});
             auto* li = static_cast<const ListInitExpr*>(e);
+            VType elem = VType::Void;
+            std::vector<VType> arg_types;
+            std::vector<VType> composite_params;
+            bool same_composite = true;
             for (auto& el : li->elements) {
                 LVal ev = gen_expr(el.get());
+                arg_types.push_back(ev.type);
+                if (elem == VType::Void)
+                    elem = ev.type;
+                else if (elem != ev.type)
+                    elem = VType::Int;
+                if (ev.type == VType::Pair || ev.type == VType::Tuple) {
+                    if (composite_params.empty())
+                        composite_params = ev.elem_params;
+                    else if (composite_params != ev.elem_params)
+                        same_composite = false;
+                }
                 llvm::Value* box = to_i64(ev);
                 B->CreateCall(llvm::cast<llvm::Function>(
                                   decl_vor("vor_list_push", VType::Void,
                                            {VType::List, VType::Int})),
                               {lst, box});
             }
-            return {VType::List, lst};
+            LVal out{VType::List, lst};
+            out.elem_type = elem;
+            out.elem_arg_types = std::move(arg_types);
+            if ((elem == VType::Pair || elem == VType::Tuple) &&
+                same_composite)
+                out.elem_params = composite_params;
+            return out;
         }
         case ExprKind::DictInit: {
             // {k:v,...} -> VDict（key/value 各支持 int 或 str）
             llvm::Value* dn = decl_vor("vor_dict_new", VType::Dict, {});
             llvm::Value* d = B->CreateCall(llvm::cast<llvm::Function>(dn), {});
             auto* di = static_cast<const DictInitExpr*>(e);
+            VType key_type = VType::Void;
+            VType value_type = VType::Void;
             for (auto& kv : di->pairs) {
                 LVal k = gen_expr(kv.key.get());
                 LVal v = gen_expr(kv.value.get());
+                if (key_type == VType::Void) key_type = k.type;
+                if (value_type == VType::Void) value_type = v.type;
                 const bool ks = (k.type == VType::Str);
                 if (v.type == VType::Str) {
                     const char* f =
@@ -903,7 +1489,9 @@ LVal Gen::gen_expr(const Expr* e) {
                                   {d, k.val, to_i64(v)});
                 }
             }
-            return {VType::Dict, d};
+            LVal dict{VType::Dict, d};
+            dict.elem_params = {key_type, value_type};
+            return dict;
         }
         case ExprKind::ListComp: {
             auto* lc = static_cast<const ListCompExpr*>(e);
@@ -913,7 +1501,8 @@ LVal Gen::gen_expr(const Expr* e) {
             const bool isDict = (cont.type == VType::Dict);
             const bool isStr = (cont.type == VType::StrList);
             if (cont.type != VType::List && !isDict &&
-                cont.type != VType::Set && cont.type != VType::Tuple && !isStr)
+                cont.type != VType::Set && cont.type != VType::UndSet &&
+                cont.type != VType::Tuple && !isStr)
                 throw std::runtime_error(
                     "comprehension: unsupported container type (VType=" +
                     std::to_string((int)cont.type) + ")");
@@ -1017,7 +1606,8 @@ LVal Gen::gen_expr(const Expr* e) {
             LVal cont = gen_expr(dc->container.get());
             const bool isDict = (cont.type == VType::Dict);
             if (cont.type != VType::List && !isDict &&
-                cont.type != VType::Set && cont.type != VType::Tuple)
+                cont.type != VType::Set && cont.type != VType::UndSet &&
+                cont.type != VType::Tuple)
                 throw std::runtime_error(
                     "dict comprehension: unsupported container type");
             llvm::Function* F = cur_bb()->getParent();
@@ -1139,18 +1729,64 @@ LVal Gen::gen_expr(const Expr* e) {
             auto* sub = static_cast<const SubscriptExpr*>(e);
             LVal obj = gen_expr(sub->object.get());
             LVal idx = gen_expr(sub->index.get());
+            // User-defined bracket operators take precedence over built-in
+            // container indexing, matching the interpreter.
+            if (const OperatorDeclStmt* od = find_operator_decl(
+                    "[]", lval_type_name(obj), lval_type_name(idx), 'x'))
+                return call_operator_fn(od, obj, idx);
+            if (obj.type == VType::Bin) {
+                llvm::Value* g = decl_vor("vor_bin_get", VType::Int,
+                                          {VType::Bin, VType::Int});
+                return {VType::Int,
+                        B->CreateCall(llvm::cast<llvm::Function>(g),
+                                      {obj.val, to_i64(idx)})};
+            }
+            if (obj.type == VType::Str) {
+                llvm::Value* g = decl_vor("vor_str_char_at", VType::Char,
+                                          {VType::Str, VType::Int});
+                return {VType::Char,
+                        B->CreateCall(llvm::cast<llvm::Function>(g),
+                                      {obj.val, to_i64(idx)})};
+            }
             if (obj.type == VType::List) {
-                llvm::Value* g = decl_vor("vor_list_get", VType::Int,
-                                          {VType::List, VType::Int});
-                return {
-                    VType::Int,
-                    B->CreateCall(
-                        llvm::cast<llvm::Function>(g),
-                        {obj.val, B->CreateSExt(idx.val, B->getInt64Ty())})};
+                const bool is_str = obj.elem_type == VType::Str;
+                llvm::Value* g = decl_vor(
+                    is_str ? "vor_list_get_str_checked"
+                           : "vor_list_get_checked",
+                    is_str ? VType::Str : VType::Int,
+                    {VType::List, VType::Int});
+                llvm::Value* raw = B->CreateCall(
+                    llvm::cast<llvm::Function>(g),
+                    {obj.val, to_i64(idx)});
+                if (obj.elem_type == VType::Str) {
+                    return {VType::Str, raw};
+                }
+                if (obj.elem_type == VType::Float) {
+                    return {VType::Float, B->CreateBitCast(
+                                               raw, B->getDoubleTy(), "elem.f")};
+                }
+                if (obj.elem_type == VType::Char ||
+                    obj.elem_type == VType::Unichar) {
+                    return {obj.elem_type, raw};
+                }
+                if (obj.elem_type == VType::Pair) {
+                    LVal out{VType::Pair, B->CreateIntToPtr(
+                                              raw, B->getPtrTy(), "elem.pair")};
+                    out.elem_params = obj.elem_params;
+                    return out;
+                }
+                if (obj.elem_type == VType::Tuple) {
+                    LVal out{VType::Tuple, B->CreateIntToPtr(
+                                               raw, B->getPtrTy(), "elem.tuple")};
+                    out.elem_params = obj.elem_params;
+                    return out;
+                }
+                return {VType::Int, raw};
             }
             if (obj.type == VType::StrList) {
-                llvm::Value* g = decl_vor("vor_list_get_str", VType::Str,
-                                          {VType::StrList, VType::Int});
+                llvm::Value* g = decl_vor("vor_list_get_str_checked",
+                                           VType::Str,
+                                           {VType::StrList, VType::Int});
                 return {
                     VType::Str,
                     B->CreateCall(
@@ -1169,24 +1805,51 @@ LVal Gen::gen_expr(const Expr* e) {
                         {obj.val, B->CreateSExt(idx.val, B->getInt64Ty())})};
             }
             if (obj.type == VType::Tuple) {
-                llvm::Value* g = decl_vor("vor_tuple_at", VType::Int,
+                llvm::Value* g = decl_vor("vor_tuple_at_checked", VType::Int,
                                           {VType::Tuple, VType::Int});
-                return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(g),
-                                                  {obj.val, idx.val})};
+                llvm::Value* raw = B->CreateCall(
+                    llvm::cast<llvm::Function>(g), {obj.val, idx.val});
+                if (sub->index->kind == ExprKind::Literal &&
+                    static_cast<const LiteralExpr*>(sub->index.get())->lit_kind ==
+                        LiteralExpr::LitKind::Int) {
+                    long long at =
+                        static_cast<const LiteralExpr*>(sub->index.get())
+                            ->int_val;
+                    if (at >= 0 && (size_t)at < obj.elem_params.size()) {
+                        VType ft = obj.elem_params[(size_t)at];
+                        if (ft == VType::Str)
+                            return {VType::Str,
+                                    B->CreateIntToPtr(raw, B->getPtrTy(),
+                                                      "tuple.str")};
+                        if (ft == VType::Float)
+                            return {VType::Float,
+                                    B->CreateBitCast(raw, B->getDoubleTy(),
+                                                     "tuple.f")};
+                        return {ft, raw};
+                    }
+                }
+                return {VType::Int, raw};
             }
             if (obj.type == VType::Dict) {
-                // d[int] / d[str] -> int 值
-                if (idx.type == VType::Str) {
-                    llvm::Value* g = decl_vor("vor_dict_get_str", VType::Int,
-                                              {VType::Dict, VType::Str});
-                    return {VType::Int,
-                            B->CreateCall(llvm::cast<llvm::Function>(g),
-                                          {obj.val, idx.val})};
-                }
-                llvm::Value* g = decl_vor("vor_dict_get_int", VType::Int,
-                                          {VType::Dict, VType::Int});
-                return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(g),
-                                                  {obj.val, idx.val})};
+                // Select the accessor from the declared value type. Dict
+                // literals record {key_type, value_type} in elem_params.
+                const VType vt = obj.elem_params.size() > 1
+                                      ? obj.elem_params[1]
+                                      : VType::Int;
+                const bool vs = (vt == VType::Str);
+                const bool ks = (idx.type == VType::Str);
+                const char* fn_name =
+                    vs ? (ks ? "vor_dict_get_str_vstr_checked"
+                             : "vor_dict_get_int_vstr_checked")
+                       : (ks ? "vor_dict_get_str_checked"
+                             : "vor_dict_get_int_checked");
+                llvm::Value* g = decl_vor(
+                    fn_name, vs ? VType::Str : VType::Int,
+                    ks ? std::vector<VType>{VType::Dict, VType::Str}
+                       : std::vector<VType>{VType::Dict, VType::Int});
+                return {vs ? VType::Str : VType::Int,
+                        B->CreateCall(llvm::cast<llvm::Function>(g),
+                                      {obj.val, idx.val})};
             }
             break;
         }
@@ -1269,16 +1932,26 @@ LVal Gen::gen_expr(const Expr* e) {
             if (obj.type == VType::Pair && m->member == "first") {
                 llvm::Value* fn =
                     decl_vor("vor_pair_first", VType::Int, {VType::Pair});
-                return {
-                    VType::Int,
-                    B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
+                VType ft = obj.elem_params.size() > 0 ? obj.elem_params[0]
+                                                      : VType::Int;
+                llvm::Value* raw = B->CreateCall(
+                    llvm::cast<llvm::Function>(fn), {obj.val});
+                if (ft == VType::Str)
+                    return {VType::Str,
+                            B->CreateIntToPtr(raw, B->getPtrTy(), "pair.k")};
+                return {ft, raw};
             }
             if (obj.type == VType::Pair && m->member == "second") {
                 llvm::Value* fn =
                     decl_vor("vor_pair_second", VType::Int, {VType::Pair});
-                return {
-                    VType::Int,
-                    B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
+                VType st = obj.elem_params.size() > 1 ? obj.elem_params[1]
+                                                      : VType::Int;
+                llvm::Value* raw = B->CreateCall(
+                    llvm::cast<llvm::Function>(fn), {obj.val});
+                if (st == VType::Str)
+                    return {VType::Str,
+                            B->CreateIntToPtr(raw, B->getPtrTy(), "pair.v")};
+                return {st, raw};
             }
             // xxx.length / xxx.len（list / 字符串列表 / 嵌套列表 / 字符串）
             if ((obj.type == VType::List || obj.type == VType::StrList ||
@@ -1299,6 +1972,69 @@ LVal Gen::gen_expr(const Expr* e) {
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
             }
             break;
+        }
+        case ExprKind::TernaryOp: {
+            auto* te = static_cast<const TernaryOpExpr*>(e);
+            LVal cond = gen_expr(te->cond.get());
+            llvm::Value* condBool = gen_truthiness(cond);
+
+            llvm::Function* fn = cur_bb()->getParent();
+            llvm::BasicBlock* thenBB =
+                llvm::BasicBlock::Create(B->getContext(), "ternary.then", fn);
+            llvm::BasicBlock* elseBB =
+                llvm::BasicBlock::Create(B->getContext(), "ternary.else", fn);
+            llvm::BasicBlock* mergeBB =
+                llvm::BasicBlock::Create(B->getContext(), "ternary.end", fn);
+            B->CreateCondBr(condBool, thenBB, elseBB);
+
+            B->SetInsertPoint(thenBB);
+            LVal tv = gen_expr(te->then_e.get());
+            llvm::BasicBlock* thenEnd = B->GetInsertBlock();
+            B->CreateBr(mergeBB);
+
+            B->SetInsertPoint(elseBB);
+            LVal ev = gen_expr(te->else_e.get());
+            llvm::BasicBlock* elseEnd = B->GetInsertBlock();
+            B->CreateBr(mergeBB);
+
+            VType rt = tv.type;
+            if (tv.type != ev.type) {
+                if (tv.type == VType::Float || ev.type == VType::Float)
+                    rt = VType::Float;
+                else if (tv.type == VType::Str || ev.type == VType::Str)
+                    rt = VType::Str;
+                else if (tv.type == VType::Object || ev.type == VType::Object)
+                    rt = VType::Object;
+            }
+            auto coerce = [&](LVal v) -> llvm::Value* {
+                if (v.type == rt) return v.val;
+                if (rt == VType::Float) {
+                    if (v.type == VType::Bool)
+                        return B->CreateUIToFP(v.val, B->getDoubleTy());
+                    return B->CreateSIToFP(to_i64(v), B->getDoubleTy());
+                }
+                if (rt == VType::Str) return to_str_value(v);
+                if (rt == VType::Int) return to_i64(v);
+                if (rt == VType::Bool)
+                    return B->CreateICmpNE(to_i64(v), B->getInt64(0));
+                return B->CreateBitCast(v.val, llvm_type(rt));
+            };
+            // Conversion IR must be emitted in the block that supplies the
+            // PHI incoming value.
+            B->SetInsertPoint(thenEnd->getTerminator());
+            llvm::Value* thenVal = coerce(tv);
+            B->SetInsertPoint(elseEnd->getTerminator());
+            llvm::Value* elseVal = coerce(ev);
+
+            B->SetInsertPoint(mergeBB);
+            llvm::PHINode* phi = B->CreatePHI(llvm_type(rt), 2, "ternary");
+            phi->addIncoming(thenVal, thenEnd);
+            phi->addIncoming(elseVal, elseEnd);
+            LVal out{rt, phi};
+            if (rt == VType::Object)
+                out.obj_class = !tv.obj_class.empty() ? tv.obj_class
+                                                       : ev.obj_class;
+            return out;
         }
         case ExprKind::Lambda:
             return gen_lambda(static_cast<const LambdaExpr*>(e));
@@ -1321,6 +2057,42 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         !(op == "+" && (l.type == VType::Str || r.type == VType::Str)))
         return gen_ext_binop(op, l, r);
 
+    // Optional channel values behave like their integer payload once present.
+    // Null is the native representation of None.
+    if (l.type == VType::Optional) {
+        if (op == "==" || op == "!=") {
+            if (r.type == VType::None) {
+                llvm::Value* null = B->CreateIsNull(l.val, "opt.none");
+                return {VType::Bool, op == "==" ? null : B->CreateNot(null)};
+            }
+            l = {VType::Int, to_i64(l)};
+        } else {
+            l = {VType::Int, to_i64(l)};
+        }
+    }
+    if (r.type == VType::Optional) {
+        if (op == "==" || op == "!=") {
+            if (l.type == VType::None) {
+                llvm::Value* null = B->CreateIsNull(r.val, "opt.none");
+                return {VType::Bool, op == "==" ? null : B->CreateNot(null)};
+            }
+            r = {VType::Int, to_i64(r)};
+        } else {
+            r = {VType::Int, to_i64(r)};
+        }
+    }
+
+    if ((l.type == VType::None || r.type == VType::None) &&
+        (op == "==" || op == "!=")) {
+        // JSON null is represented by a Json handle, so it must not take the
+        // constant None/None fast path below.
+        if (l.type != VType::Json && r.type != VType::Json) {
+            bool bothNone = l.type == VType::None && r.type == VType::None;
+            llvm::Value* eq = B->getInt1(bothNone);
+            return {VType::Bool, op == "==" ? eq : B->CreateNot(eq)};
+        }
+    }
+
     bool isFloat = (l.type == VType::Float || r.type == VType::Float);
     // 浮点提升：任一为 double，则整型操作数转 double，避免 fadd
     // 操作数类型不一致
@@ -1328,9 +2100,22 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
     llvm::Value* rf = r.val;
     if (isFloat) {
         if (l.type != VType::Float)
-            lf = B->CreateSIToFP(l.val, B->getDoubleTy(), "l.f");
+            lf = (l.type == VType::UInt)
+                     ? B->CreateUIToFP(l.val, B->getDoubleTy(), "l.u2f")
+                     : B->CreateSIToFP(l.val, B->getDoubleTy(), "l.f");
         if (r.type != VType::Float)
-            rf = B->CreateSIToFP(r.val, B->getDoubleTy(), "r.f");
+            rf = (r.type == VType::UInt)
+                     ? B->CreateUIToFP(r.val, B->getDoubleTy(), "r.u2f")
+                     : B->CreateSIToFP(r.val, B->getDoubleTy(), "r.f");
+    }
+    // Unsigned promotion: the interpreter uses unsigned arithmetic whenever
+    // either operand is UInt. Both LLVM values are i64 already; only the
+    // signedness of operators and the result type changes.
+    const bool isUnsigned =
+        !isFloat && (l.type == VType::UInt || r.type == VType::UInt);
+    if (isUnsigned) {
+        l = {VType::UInt, l.val};
+        r = {VType::UInt, r.val};
     }
 
     // 逻辑短路：&& || 用基本块
@@ -1341,10 +2126,10 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         llvm::BasicBlock* merge =
             llvm::BasicBlock::Create(B->getContext(), "and.merge", F);
         llvm::BasicBlock* from = B->GetInsertBlock();  // 分支前的块
-        llvm::Value* lv = B->CreateTrunc(l.val, B->getInt1Ty(), "and.l");
+        llvm::Value* lv = gen_truthiness(l);
         B->CreateCondBr(lv, rhs, merge);  // lhs 为假直接 phi=false(from)
         B->SetInsertPoint(rhs);
-        llvm::Value* rv = B->CreateTrunc(r.val, B->getInt1Ty(), "and.r");
+        llvm::Value* rv = gen_truthiness(r);
         B->CreateBr(merge);
         B->SetInsertPoint(merge);
         llvm::PHINode* phi = B->CreatePHI(B->getInt1Ty(), 2, "and");
@@ -1359,10 +2144,10 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         llvm::BasicBlock* merge =
             llvm::BasicBlock::Create(B->getContext(), "or.merge", F);
         llvm::BasicBlock* from = B->GetInsertBlock();
-        llvm::Value* lv = B->CreateTrunc(l.val, B->getInt1Ty(), "or.l");
+        llvm::Value* lv = gen_truthiness(l);
         B->CreateCondBr(lv, merge, rhs);  // lhs 为真直接 phi=true(from)
         B->SetInsertPoint(rhs);
-        llvm::Value* rv = B->CreateTrunc(r.val, B->getInt1Ty(), "or.r");
+        llvm::Value* rv = gen_truthiness(r);
         B->CreateBr(merge);
         B->SetInsertPoint(merge);
         llvm::PHINode* phi = B->CreatePHI(B->getInt1Ty(), 2, "or");
@@ -1373,12 +2158,19 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
 
     // 用户自定义二元运算符优先（精确匹配，再父链回退；无匹配则走内建语义）
     if (const OperatorDeclStmt* od = find_operator_decl(
-            b->op, lval_type_name(l), lval_type_name(r), false))
+            b->op, lval_type_name(l), lval_type_name(r), 'b'))
         return call_operator_fn(od, l, r);
 
     // 算术
     llvm::Value* res = nullptr;
     if (op == "+") {
+        if (l.type == VType::Bin && r.type == VType::Bin) {
+            llvm::Value* fn = decl_vor("vor_bin_concat", VType::Bin,
+                                       {VType::Bin, VType::Bin});
+            return {VType::Bin,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                  {l.val, r.val})};
+        }
         // Text concatenation: if either side is str/extfloat, stringify the
         // other side too (e.g. "x" + 5 -> "x5"), matching the interpreter.
         const bool ls = (l.type == VType::Str || l.type == VType::ExtFloat);
@@ -1393,7 +2185,9 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         }
         res = isFloat ? B->CreateFAdd(lf, rf, "add")
                       : B->CreateAdd(l.val, r.val, "add");
-        return {isFloat ? VType::Float : VType::Int, res};
+        return {isFloat ? VType::Float
+                         : (isUnsigned ? VType::UInt : VType::Int),
+                res};
     }
     if (op == "-")
         res = isFloat ? B->CreateFSub(lf, rf, "sub")
@@ -1403,8 +2197,13 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
                       : B->CreateMul(l.val, r.val, "mul");
     if (op == "/") {  // vortex 的 "/" 一律浮点除法
         res = B->CreateFDiv(
-            isFloat ? lf : B->CreateSIToFP(l.val, B->getDoubleTy()),
-            isFloat ? rf : B->CreateSIToFP(r.val, B->getDoubleTy()), "fdiv");
+            isFloat ? lf
+                    : (isUnsigned ? B->CreateUIToFP(l.val, B->getDoubleTy())
+                                  : B->CreateSIToFP(l.val, B->getDoubleTy())),
+            isFloat ? rf
+                    : (isUnsigned ? B->CreateUIToFP(r.val, B->getDoubleTy())
+                                  : B->CreateSIToFP(r.val, B->getDoubleTy())),
+            "fdiv");
         return {VType::Float, res};
     }
     if (op == "//") {  // 整数则整除；浮点则 floor(l/r)
@@ -1416,6 +2215,13 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
             res = B->CreateSIToFP(fl, B->getDoubleTy());
             return {VType::Float, res};
         }
+        if (isUnsigned) {
+            llvm::Value* fn = decl_vor("vor_floordiv_u64", VType::UInt,
+                                       {VType::UInt, VType::UInt});
+            return {VType::UInt,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                  {l.val, r.val}, "udiv")};
+        }
         // Integer floor division (Python semantics), matching the interpreter.
         llvm::Value* fn =
             decl_vor("vor_floordiv_i64", VType::Int, {VType::Int, VType::Int});
@@ -1425,6 +2231,12 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
     if (op == "%") {
         if (isFloat) {
             res = B->CreateFRem(lf, rf, "frem");
+        } else if (isUnsigned) {
+            llvm::Value* fn = decl_vor("vor_mod_u64", VType::UInt,
+                                       {VType::UInt, VType::UInt});
+            return {VType::UInt,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                  {l.val, r.val}, "urem")};
         } else {
             // Integer modulo with the sign of the divisor (Python semantics).
             llvm::Value* fn =
@@ -1437,15 +2249,21 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         llvm::Value* fn =
             decl_vor("vor_pow", VType::Float, {VType::Float, VType::Float});
         llvm::Value* f1 =
-            isFloat ? lf : B->CreateSIToFP(l.val, B->getDoubleTy());
+            isFloat ? lf
+                    : (isUnsigned ? B->CreateUIToFP(l.val, B->getDoubleTy())
+                                  : B->CreateSIToFP(l.val, B->getDoubleTy()));
         llvm::Value* f2 =
-            isFloat ? rf : B->CreateSIToFP(r.val, B->getDoubleTy());
+            isFloat ? rf
+                    : (isUnsigned ? B->CreateUIToFP(r.val, B->getDoubleTy())
+                                  : B->CreateSIToFP(r.val, B->getDoubleTy()));
         res = B->CreateCall(llvm::cast<llvm::Function>(fn), {f1, f2});
         return {VType::Float, res};
     }
     if (res) {
         if (res->getType()->isDoubleTy()) return {VType::Float, res};
-        return {isFloat ? VType::Float : VType::Int, res};
+        return {isFloat ? VType::Float
+                        : (isUnsigned ? VType::UInt : VType::Int),
+                res};
     }
 
     // 位运算
@@ -1458,9 +2276,48 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
     if (op == "^") {
         res = B->CreateXor(l.val, r.val, "xor");
     }
-    if (res) return {VType::Int, res};
+    if (op == "<<" || op == ">>") {
+        // The interpreter shifts through unsigned 64-bit values for both
+        // signed and unsigned left operands.
+        res = op == "<<" ? B->CreateShl(l.val, r.val, "shl")
+                         : B->CreateLShr(l.val, r.val, "lshr");
+    }
+    if (res) {
+        if (op == "<<" || op == ">>")
+            return {l.type == VType::UInt ? VType::UInt : VType::Int, res};
+        return {isUnsigned ? VType::UInt : VType::Int, res};
+    }
 
     // 比较 -> bool
+    if (l.type == VType::Json &&
+        (r.type == VType::None || r.type == VType::Void) &&
+        (op == "==" || op == "!=")) {
+        llvm::Value* fn = decl_vor("vor_json_is_null", VType::Int,
+                                   {VType::Json});
+        llvm::Value* z = B->CreateCall(
+            llvm::cast<llvm::Function>(fn), {l.val});
+        llvm::Value* eq = B->CreateICmpNE(z, B->getInt64(0));
+        return {VType::Bool, op == "==" ? eq : B->CreateNot(eq)};
+    }
+    if (l.type == VType::Json && r.type == VType::Json &&
+        (op == "==" || op == "!=")) {
+        llvm::Value* fn =
+            decl_vor("vor_json_eq", VType::Int, {VType::Json, VType::Json});
+        llvm::Value* z = B->CreateCall(
+            llvm::cast<llvm::Function>(fn), {l.val, r.val});
+        llvm::Value* eq = B->CreateICmpNE(z, B->getInt64(0));
+        return {VType::Bool, op == "==" ? eq : B->CreateNot(eq)};
+    }
+    if ((l.type == VType::Bin || r.type == VType::Bin) &&
+        (op == "==" || op == "!=")) {
+        llvm::Value* fn = decl_vor("vor_bin_eq", VType::Int,
+                                   {VType::Bin, VType::Bin});
+        llvm::Value* eq = B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                        {l.val, r.val});
+        llvm::Value* test = B->CreateICmpNE(eq, B->getInt64(0));
+        return {VType::Bool,
+                op == "==" ? test : B->CreateNot(test)};
+    }
     const bool strOp = (l.type == VType::Str || r.type == VType::Str);
     if (strOp && (op == "==" || op == "!=" || op == "<" || op == ">" ||
                   op == "<=" || op == ">=")) {
@@ -1471,6 +2328,11 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
             if (v.type == VType::Int) {
                 llvm::Value* f =
                     decl_vor("vor_i64_to_str", VType::Str, {VType::Int});
+                return B->CreateCall(llvm::cast<llvm::Function>(f), {val});
+            }
+            if (v.type == VType::UInt) {
+                llvm::Value* f =
+                    decl_vor("vor_u64_to_str", VType::Str, {VType::UInt});
                 return B->CreateCall(llvm::cast<llvm::Function>(f), {val});
             }
             if (v.type == VType::Float) {
@@ -1493,11 +2355,14 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         };
         llvm::Value* ls = to_strv(l, l.val);
         llvm::Value* rs = to_strv(r, r.val);
-        llvm::Value* fn =
-            decl_vor("vor_str_cmp", VType::Int, {VType::Str, VType::Str});
+        // vor_str_cmp returns C int (i32); declare it consistently with all
+        // other call sites because declare_runtime reuses by symbol name.
+        llvm::Value* fn = llvm::cast<llvm::Function>(declare_runtime(
+            "vor_str_cmp", B->getInt32Ty(),
+            {B->getPtrTy(), B->getPtrTy()}));
         llvm::Value* c =
             B->CreateCall(llvm::cast<llvm::Function>(fn), {ls, rs});
-        llvm::Value* zero = B->getInt64(0);
+        llvm::Value* zero = B->getInt32(0);
         llvm::Value* cmp = nullptr;
         if (op == "==")
             cmp = B->CreateICmpEQ(c, zero, "cmpeq");
@@ -1531,7 +2396,26 @@ LVal Gen::gen_binop(const BinaryOpExpr* b) {
         return {VType::Int, l.val};
 
     res = isFloat ? B->CreateFCmp(pred, lf, rf, "cmp")
-                  : B->CreateICmp(pred, l.val, r.val, "cmp");
+                  : (isUnsigned
+                         ? (op == "==" || op == "!="
+                                ? B->CreateICmp(pred, l.val, r.val, "ucmp")
+                                : B->CreateFCmp(
+                                      op == "<"    ? llvm::CmpInst::FCMP_OLT
+                                      : op == ">"  ? llvm::CmpInst::FCMP_OGT
+                                      : op == "<=" ? llvm::CmpInst::FCMP_OLE
+                                                   : llvm::CmpInst::FCMP_OGE,
+                                      l.type == VType::UInt
+                                          ? B->CreateUIToFP(
+                                                l.val, B->getDoubleTy())
+                                          : B->CreateSIToFP(
+                                                l.val, B->getDoubleTy()),
+                                      r.type == VType::UInt
+                                          ? B->CreateUIToFP(
+                                                r.val, B->getDoubleTy())
+                                          : B->CreateSIToFP(
+                                                r.val, B->getDoubleTy()),
+                                      "ucmp.f"))
+                         : B->CreateICmp(pred, l.val, r.val, "cmp"));
     return {VType::Bool, res};
 }
 
@@ -1637,6 +2521,47 @@ LVal Gen::gen_call(const CallExpr* c) {
             fname = static_cast<const IdentifierExpr*>(m->object.get())->name +
                     "." + m->member;
         }
+    }
+
+    // ---- dict.fromkeys(keys [, default]) static factory ----
+    if (fname == "dict.fromkeys") {
+        if (c->args.empty())
+            throw std::runtime_error(
+                "fromkeys expects at least one argument");
+        LVal keys = gen_expr(c->args[0].get());
+        const bool ks =
+            keys.type == VType::StrList || keys.elem_type == VType::Str;
+        llvm::Value* def = B->getInt64(0);
+        bool vs = false;
+        if (c->args.size() >= 2) {
+            LVal dv = gen_expr(c->args[1].get());
+            vs = dv.type == VType::Str;
+            def = vs ? dv.val : to_i64(dv);
+        }
+        const char* rf =
+            ks ? "vor_dict_fromkeys_str" : "vor_dict_fromkeys_int";
+        llvm::Value* r = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                rf, VType::Dict,
+                {VType::List, vs ? VType::Str : VType::Int})),
+            {keys.val, def});
+        LVal out{VType::Dict, r};
+        out.elem_params = {ks ? VType::Str : VType::Int,
+                           vs ? VType::Str : VType::Int};
+        return out;
+    }
+
+    // ---- bin.encode(text [, encoding]) static factory ----
+    if (fname == "bin.encode") {
+        if (c->args.empty())
+            throw std::runtime_error("encode expects a string");
+        LVal text_v = gen_expr(c->args[0].get());
+        llvm::Value* text = to_vstr(text_v);
+        llvm::Value* r = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_bin_from_str", VType::Bin, {VType::Str})),
+            {text});
+        return {VType::Bin, r};
     }
 
     // ---- map / filter / reduce（一等函数传参，编译器端支持）----
@@ -2186,29 +3111,229 @@ LVal Gen::gen_call(const CallExpr* c) {
     }
 
     // len(String) / len(List) / len(Dict)：转发运行时长度
+    if (fname == "isinstance") {
+        if (c->args.size() != 2)
+            throw std::runtime_error("isinstance expects two arguments");
+        LVal v = gen_expr(c->args[0].get());
+        if (c->args[1]->kind != ExprKind::Literal ||
+            static_cast<const LiteralExpr*>(c->args[1].get())->lit_kind !=
+                LiteralExpr::LitKind::String)
+            throw std::runtime_error(
+                "isinstance: second argument must be a type name string");
+        const std::string& wanted =
+            static_cast<const LiteralExpr*>(c->args[1].get())->str_val;
+        bool answer = false;
+        if (v.type == VType::Object) {
+            std::string cls = v.obj_class;
+            while (!cls.empty()) {
+                if (cls == wanted) {
+                    answer = true;
+                    break;
+                }
+                const ClassInfo* ci = find_class(cls);
+                cls = ci ? ci->parent : std::string();
+            }
+        } else {
+            answer = vtype_desc(v.type) == wanted;
+        }
+        return {VType::Bool, B->getInt1(answer)};
+    }
+    if (fname == "format") {
+        if (c->args.empty() || c->args.size() > 2)
+            throw std::runtime_error("format expects 1 or 2 arguments");
+        LVal v = gen_expr(c->args[0].get());
+        llvm::Value* spec =
+            c->args.size() >= 2
+                ? to_vstr(gen_expr(c->args[1].get()))
+                : llvm::ConstantPointerNull::get(B->getPtrTy());
+        const char* rf = "vor_format_str";
+        VType rt = VType::Str;
+        llvm::Value* arg = v.val;
+        VType arg_type = VType::Str;
+        if (v.type == VType::Float) {
+            rf = "vor_format_f64";
+            arg = to_fp(v);
+            arg_type = VType::Float;
+        } else if (v.type == VType::UInt) {
+            rf = "vor_format_u64";
+            arg = v.val;
+            arg_type = VType::UInt;
+        } else if (v.type == VType::Int || v.type == VType::Bool ||
+                   v.type == VType::Char || v.type == VType::Unichar) {
+            rf = "vor_format_i64";
+            arg = to_i64(v);
+            arg_type = VType::Int;
+        } else if (v.type == VType::None || v.type == VType::Void) {
+            arg = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_from_cstr", VType::Str, {VType::Str})),
+                {B->CreateGlobalString("None", "format_none")});
+        } else if (v.type != VType::Str) {
+            // Containers and composites have no numeric format support;
+            // format(x) with an empty spec is defined as str(x).
+            if (c->args.size() >= 2)
+                throw std::runtime_error(
+                    "format of this value type with a format spec is not "
+                    "supported by vtcc yet");
+            return {VType::Str, to_vstr(v)};
+        }
+        llvm::Value* fn =
+            decl_vor(rf, rt, {arg_type, VType::Str});
+        return {VType::Str,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {arg, spec})};
+    }
+    if (fname == "zip") {
+        if (c->args.empty())
+            throw std::runtime_error("zip expects at least one iterable");
+        size_t n = c->args.size();
+        llvm::ArrayType* arrTy = llvm::ArrayType::get(B->getPtrTy(), n);
+        llvm::AllocaInst* cols = B->CreateAlloca(arrTy, nullptr, "zip.cols");
+        std::vector<VType> field_types;
+        for (size_t i = 0; i < n; ++i) {
+            LVal col = gen_expr(c->args[i].get());
+            if (col.type != VType::List && col.type != VType::StrList)
+                throw std::runtime_error("zip arguments must be lists");
+            VType et = col.type == VType::StrList ? VType::Str : col.elem_type;
+            field_types.push_back(et == VType::Void ? VType::Int : et);
+            llvm::Value* slot = B->CreateInBoundsGEP(
+                arrTy, cols,
+                {B->getInt64(0), B->getInt64((unsigned long long)i)});
+            B->CreateStore(col.val, slot);
+        }
+        llvm::Value* r = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_zip_lists", VType::List,
+                {VType::Str, VType::Int})),
+            {cols, B->getInt64((unsigned long long)n)});
+        LVal out{VType::List, r};
+        out.elem_type = VType::Tuple;
+        out.elem_params = field_types;
+        return out;
+    }
+    if (fname == "enumerate") {
+        if (c->args.empty() || c->args.size() > 2)
+            throw std::runtime_error("enumerate expects 1 or 2 arguments");
+        LVal cont = gen_expr(c->args[0].get());
+        llvm::Value* start =
+            c->args.size() >= 2 ? to_i64(gen_expr(c->args[1].get()))
+                                : B->getInt64(0);
+        if (cont.type != VType::List && cont.type != VType::StrList)
+            throw std::runtime_error("enumerate expects a list");
+        llvm::Value* len = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_list_len", VType::Int, {VType::List})),
+            {cont.val});
+        llvm::Function* F = cur_bb()->getParent();
+        llvm::AllocaInst* i = make_alloca(VType::Int, F, "enum.i");
+        llvm::AllocaInst* out_slot = make_alloca(VType::List, F, "enum.out");
+        llvm::Value* new_list = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_list_new", VType::List, {})), {});
+        B->CreateStore(new_list, out_slot);
+        B->CreateStore(B->getInt64(0), i);
+        llvm::BasicBlock* cond =
+            llvm::BasicBlock::Create(B->getContext(), "enum.cond", F);
+        llvm::BasicBlock* body =
+            llvm::BasicBlock::Create(B->getContext(), "enum.body", F);
+        llvm::BasicBlock* end =
+            llvm::BasicBlock::Create(B->getContext(), "enum.end", F);
+        B->CreateBr(cond);
+        B->SetInsertPoint(cond);
+        llvm::Value* iv = B->CreateLoad(B->getInt64Ty(), i);
+        B->CreateCondBr(B->CreateICmpSLT(iv, len), body, end);
+        B->SetInsertPoint(body);
+        llvm::Value* list = B->CreateLoad(B->getPtrTy(), out_slot);
+        llvm::Value* elem = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_list_get", VType::Int, {VType::List, VType::Int})),
+            {cont.val, iv});
+        llvm::Value* idx = B->CreateAdd(start, iv);
+        llvm::Value* pair = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_pair_new", VType::Pair, {VType::Int, VType::Int})),
+            {idx, elem});
+        llvm::Value* boxed =
+            B->CreatePtrToInt(pair, B->getInt64Ty(), "enum.pair");
+        B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_list_push", VType::Void, {VType::List, VType::Int})),
+            {list, boxed});
+        B->CreateStore(B->CreateAdd(iv, B->getInt64(1)), i);
+        B->CreateBr(cond);
+        B->SetInsertPoint(end);
+        LVal out{VType::List, B->CreateLoad(B->getPtrTy(), out_slot)};
+        out.elem_type = VType::Pair;
+        VType value_type = cont.type == VType::StrList ? VType::Str
+                                                        : cont.elem_type;
+        if (value_type == VType::Void) value_type = VType::Int;
+        out.elem_params = {VType::Int, value_type};
+        return out;
+    }
+    if (fname == "input") {
+        if (c->args.size() > 1)
+            throw std::runtime_error("input expects at most one argument");
+        llvm::Value* prompt =
+            c->args.empty()
+                ? llvm::ConstantPointerNull::get(B->getPtrTy())
+                : to_vstr(gen_expr(c->args[0].get()));
+        llvm::Value* fn =
+            decl_vor("vor_input", VType::Str, {VType::Str});
+        return {VType::Str,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {prompt})};
+    }
+    if (fname == "range") {
+        if (c->args.size() < 2 || c->args.size() > 3)
+            throw std::runtime_error("range expects 2 or 3 arguments");
+        llvm::Value* start = to_i64(gen_expr(c->args[0].get()));
+        llvm::Value* end = to_i64(gen_expr(c->args[1].get()));
+        llvm::Value* step = c->args.size() >= 3
+                                ? to_i64(gen_expr(c->args[2].get()))
+                                : B->getInt64(1);
+        llvm::Value* fn = decl_vor(
+            "vor_range_i64", VType::List,
+            {VType::Int, VType::Int, VType::Int});
+        llvm::Value* r = B->CreateCall(
+            llvm::cast<llvm::Function>(fn), {start, end, step}, "range");
+        LVal out{VType::List, r};
+        out.elem_type = VType::Int;
+        return out;
+    }
     if (fname == "len") {
         LVal v = gen_expr(c->args[0].get());
-        if (v.type == VType::Str) {
-            llvm::Value* fn = decl_vor("vor_str_len", VType::Int, {VType::Str});
-            return {VType::Int,
+        if (v.type == VType::Bin) {
+            llvm::Value* fn =
+                decl_vor("vor_bin_len", VType::Int, {VType::Bin});
+            return {VType::UInt,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
         }
-        if (v.type == VType::List || v.type == VType::StrList) {
+        if (v.type == VType::Str) {
+            llvm::Value* fn = decl_vor("vor_str_len", VType::Int, {VType::Str});
+            return {VType::UInt,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
+        }
+        if (v.type == VType::List || v.type == VType::StrList ||
+            v.type == VType::Stack || v.type == VType::Queue) {
             llvm::Value* fn =
                 decl_vor("vor_list_len", VType::Int, {VType::List});
-            return {VType::Int,
+            return {VType::UInt,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
+        }
+        if (v.type == VType::Set || v.type == VType::UndSet) {
+            llvm::Value* fn =
+                decl_vor("vor_set_len", VType::Int, {VType::List});
+            return {VType::UInt,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
         }
         if (v.type == VType::Dict) {
             llvm::Value* fn =
                 decl_vor("vor_dict_len", VType::Int, {VType::Dict});
-            return {VType::Int,
+            return {VType::UInt,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
         }
         if (v.type == VType::Tuple) {
             llvm::Value* fn =
                 decl_vor("vor_tuple_len", VType::Int, {VType::Tuple});
-            return {VType::Int,
+            return {VType::UInt,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
         }
     }
@@ -2338,7 +3463,7 @@ LVal Gen::gen_call(const CallExpr* c) {
 
     // log 发射：可标量/str 参数，空格拼接
     auto val_to_str = [&](LVal v) -> llvm::Value* {
-        if (v.type == VType::Str) return v.val;
+        if (v.type == VType::Str || v.type == VType::Json) return v.val;
         if (v.type == VType::Int) {
             llvm::Value* fn =
                 decl_vor("vor_i64_to_str", VType::Str, {VType::Int});
@@ -2795,6 +3920,13 @@ LVal Gen::gen_call(const CallExpr* c) {
         return {VType::Bool,
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
     }
+    if (fname == "json.parse") {
+        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
+        llvm::Value* fn =
+            decl_vor("vor_json_parse", VType::Json, {VType::Str});
+        return {VType::Json,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
+    }
     if (fname == "json.parse_array") {
         llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
         llvm::Value* fn =
@@ -2803,10 +3935,15 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
     }
     if (fname == "json.get") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
+        LVal srcv = gen_expr(c->args[0].get());
+        llvm::Value* s = srcv.type == VType::Json
+                             ? srcv.val
+                             : val_to_str(srcv);
         llvm::Value* k = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn =
-            decl_vor("vor_json_get", VType::Str, {VType::Str, VType::Str});
+        llvm::Value* fn = decl_vor(srcv.type == VType::Json
+                                       ? "vor_json_get_path"
+                                       : "vor_json_get",
+                                   VType::Str, {VType::Str, VType::Str});
         return {VType::Str,
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {s, k})};
     }
@@ -2859,6 +3996,83 @@ LVal Gen::gen_call(const CallExpr* c) {
         llvm::Value* fn =
             decl_vor("vor_json_stringify_bool", VType::Str, {VType::Int});
         return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {v})};
+    }
+    if (fname == "json.stringify") {
+        // Static dispatch mirrors the interpreter's runtime type detection.
+        LVal v = gen_expr(c->args[0].get());
+        if (v.type == VType::Json) {
+            // A parsed JSON value already is its own JSON representation.
+            return {VType::Str, v.val};
+        }
+        if (v.type == VType::List || v.type == VType::StrList) {
+            if (!v.elem_arg_types.empty()) {
+                // Emit a constant kind table: 0=int, 1=str, 2=float,
+                // 3=null, 4=bool.
+                std::vector<llvm::Constant*> kinds;
+                for (VType et : v.elem_arg_types) {
+                    unsigned code = 0;
+                    if (et == VType::Str)
+                        code = 1;
+                    else if (et == VType::Float)
+                        code = 2;
+                    else if (et == VType::None || et == VType::Void)
+                        code = 3;
+                    else if (et == VType::Bool)
+                        code = 4;
+                    kinds.push_back(B->getInt8(code));
+                }
+                llvm::ArrayType* at =
+                    llvm::ArrayType::get(B->getInt8Ty(), kinds.size());
+                auto* gv = new llvm::GlobalVariable(
+                    *mod_, at, true, llvm::GlobalValue::PrivateLinkage,
+                    llvm::ConstantArray::get(at, kinds), "json.kinds");
+                llvm::Value* ptr = B->CreatePointerCast(gv, B->getPtrTy());
+                llvm::Value* fn = decl_vor(
+                    "vor_json_stringify_list_typed", VType::Str,
+                    {VType::List, VType::Str, VType::Int});
+                return {VType::Str,
+                        B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                      {v.val, ptr,
+                                       B->getInt64((long long)kinds.size())})};
+            }
+            llvm::Value* fn = decl_vor("vor_json_stringify_list", VType::Str,
+                                       {VType::List});
+            return {VType::Str,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
+        }
+        if (v.type == VType::Dict) {
+            llvm::Value* fn = decl_vor("vor_json_stringify_dict", VType::Str,
+                                       {VType::Dict});
+            return {VType::Str,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val})};
+        }
+        if (c->args[0]->kind == ExprKind::Literal &&
+            static_cast<const LiteralExpr*>(c->args[0].get())->lit_kind ==
+                LiteralExpr::LitKind::None) {
+            return {VType::Str, B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_from_cstr", VType::Str, {VType::Str})),
+                {B->CreateGlobalString("null", "json_null")})};
+        }
+        const char* runtimeFn = "vor_json_stringify_str";
+        std::vector<VType> paramTypes{VType::Str};
+        llvm::Value* arg = to_vstr(v);
+        if (v.type == VType::Int) {
+            runtimeFn = "vor_json_stringify_int";
+            paramTypes = {VType::Int};
+            arg = v.val;
+        } else if (v.type == VType::Float) {
+            runtimeFn = "vor_json_stringify_float";
+            paramTypes = {VType::Float};
+            arg = to_fp(v);
+        } else if (v.type == VType::Bool) {
+            runtimeFn = "vor_json_stringify_bool";
+            paramTypes = {VType::Int};
+            arg = to_i64(v);
+        }
+        llvm::Value* fn = decl_vor(runtimeFn, VType::Str, paramTypes);
+        return {VType::Str,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {arg})};
     }
 
     // ---- 扩展模块转发：base64.（encode / decode） ----
@@ -2967,6 +4181,13 @@ LVal Gen::gen_call(const CallExpr* c) {
                                    {VType::Str, VType::Int, VType::Str});
         return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn),
                                           {ln, idx, csSepOrNull(2)})};
+    }
+    if (fname == "csv.parse_line") {
+        llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
+        llvm::Value* fn = decl_vor("vor_csv_parse_line", VType::Str,
+                                   {VType::Str, VType::Str});
+        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                          {ln, csSepOrNull(1)})};
     }
     if (fname == "csv.row") {
         llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
@@ -3435,6 +4656,18 @@ LVal Gen::gen_call(const CallExpr* c) {
                       {a0.val});
         return {VType::Void, nullptr};
     }
+    if (fname == "thread.detach") {
+        LVal a0 = gen_expr(c->args[0].get());
+        B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                          "vor_thread_detach", VType::Void, {VType::Str})),
+                      {a0.val});
+        return {VType::Void, nullptr};
+    }
+    if (fname == "thread.id") {
+        llvm::Value* fn = decl_vor("vor_thread_id", VType::Str, {});
+        return {VType::Str,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
+    }
     if (fname == "thread.yield") {
         B->CreateCall(llvm::cast<llvm::Function>(
                           decl_vor("vor_thread_yield", VType::Void, {})),
@@ -3509,6 +4742,17 @@ LVal Gen::gen_call(const CallExpr* c) {
         return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(fn),
                                           {a0.val, to_i64(a1)})};
     }
+    if (fname == "thread.atomic_cas") {
+        LVal a0 = gen_expr(c->args[0].get());
+        LVal a1 = gen_expr(c->args[1].get());
+        LVal a2 = gen_expr(c->args[2].get());
+        llvm::Value* fn = decl_vor("vor_thread_atomic_cas", VType::Int,
+                                   {VType::Str, VType::Int, VType::Int});
+        llvm::Value* ok = B->CreateCall(
+            llvm::cast<llvm::Function>(fn),
+            {a0.val, to_i64(a1), to_i64(a2)});
+        return {VType::Bool, B->CreateICmpNE(ok, B->getInt64(0))};
+    }
     // 通道（int 负载子集，P4）：句柄复用 Str(指针) 槽
     if (fname == "thread.channel") {
         LVal a0 = c->args.empty() ? LVal{} : gen_expr(c->args[0].get());
@@ -3532,6 +4776,13 @@ LVal Gen::gen_call(const CallExpr* c) {
         llvm::Value* fn =
             decl_vor("vor_thread_channel_recv", VType::Int, {VType::Str});
         return {VType::Int,
+                B->CreateCall(llvm::cast<llvm::Function>(fn), {a0.val})};
+    }
+    if (fname == "thread.try_recv") {
+        LVal a0 = gen_expr(c->args[0].get());
+        llvm::Value* fn = decl_vor("vor_thread_channel_try_recv",
+                                   VType::Optional, {VType::Str});
+        return {VType::Optional,
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {a0.val})};
     }
     if (fname == "thread.close") {
@@ -4215,8 +5466,41 @@ LVal Gen::gen_call(const CallExpr* c) {
         return nothing();
     }
 
-    // 容器构造内置（set/pair/tuple/__set_literal__）
+    // 容器构造内置（dict/set/pair/tuple/__set_literal__）
     if (c->callee->kind == ExprKind::Identifier) {
+        if (fname == "dict" && c->args.size() == 1) {
+            LVal a = gen_expr(c->args[0].get());
+            if (a.type == VType::List) {
+                VType kt = VType::Int;
+                VType vt = VType::Int;
+                if (a.elem_params.size() >= 2) {
+                    kt = a.elem_params[0];
+                    vt = a.elem_params[1];
+                }
+                const bool ks = kt == VType::Str;
+                const bool vs = vt == VType::Str;
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_from_pairs", VType::Dict,
+                        {VType::List, VType::Int, VType::Int})),
+                    {a.val, B->getInt64(ks ? 1 : 0),
+                     B->getInt64(vs ? 1 : 0)});
+                LVal out{VType::Dict, r};
+                out.elem_params = {kt, vt};
+                return out;
+            }
+        }
+        if (fname == "dict" && c->args.empty()) {
+            llvm::Value* fn =
+                decl_vor("vor_dict_new", VType::Dict, {});
+            return {VType::Dict,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
+        }
+        if ((fname == "stack" || fname == "queue") && c->args.empty()) {
+            llvm::Value* fn = decl_vor("vor_list_new", VType::List, {});
+            return {fname == "stack" ? VType::Stack : VType::Queue,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
+        }
         if (fname == "__set_literal__" && !c->args.empty()) {
             LVal lst = gen_expr(c->args[0].get());
             llvm::Value* fn =
@@ -4224,15 +5508,18 @@ LVal Gen::gen_call(const CallExpr* c) {
             return {VType::Set,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {lst.val})};
         }
-        if (fname == "set") {
+        if (fname == "set" || fname == "undset") {
+            const VType resultType =
+                fname == "undset" ? VType::UndSet : VType::Set;
             if (c->args.size() == 1) {
                 LVal a = gen_expr(c->args[0].get());
-                if (a.type == VType::List) {
-                    llvm::Value* fn = decl_vor("vor_set_from_list", VType::Set,
+                if (a.type == VType::List || a.type == VType::Set ||
+                    a.type == VType::UndSet) {
+                    llvm::Value* fn = decl_vor("vor_set_from_list", resultType,
                                                {VType::List});
-                    return {
-                        VType::Set,
-                        B->CreateCall(llvm::cast<llvm::Function>(fn), {a.val})};
+                    return {resultType,
+                            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                          {a.val})};
                 }
             }
             llvm::Value* ns = decl_vor("vor_list_new", VType::List, {});
@@ -4244,15 +5531,18 @@ LVal Gen::gen_call(const CallExpr* c) {
                         "vor_set_add", VType::Void, {VType::List, VType::Int})),
                     {s, to_i64(v)});
             }
-            return {VType::Set, s};
+            return {resultType, s};
         }
         if ((fname == "pair" || fname == "make_pair") && c->args.size() >= 2) {
             LVal a = gen_expr(c->args[0].get());
             LVal b = gen_expr(c->args[1].get());
             llvm::Value* fn =
                 decl_vor("vor_pair_new", VType::Pair, {VType::Int, VType::Int});
-            return {VType::Pair, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                               {to_i64(a), to_i64(b)})};
+            LVal out{VType::Pair,
+                     B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                   {to_i64(a), to_i64(b)})};
+            out.elem_params = {a.type, b.type};
+            return out;
         }
         if (fname == "tuple" && !c->args.empty()) {
             LVal a = gen_expr(c->args[0].get());
@@ -4279,14 +5569,18 @@ LVal Gen::gen_call(const CallExpr* c) {
                 decl_vor("vor_tuple_new", VType::Tuple, {VType::Int});
             llvm::Value* t =
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {B->getInt64(n)});
+            std::vector<VType> field_types;
             for (int i = 0; i < n; ++i) {
                 LVal v = gen_expr(c->args[i].get());
+                field_types.push_back(v.type);
                 B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                                   "vor_tuple_set", VType::Void,
                                   {VType::Tuple, VType::Int, VType::Int})),
                               {t, B->getInt64(i), to_i64(v)});
             }
-            return {VType::Tuple, t};
+            LVal out{VType::Tuple, t};
+            out.elem_params = std::move(field_types);
+            return out;
         }
     }
 
@@ -4294,22 +5588,738 @@ LVal Gen::gen_call(const CallExpr* c) {
     if (c->callee->kind == ExprKind::MemberAccess) {
         auto* m = static_cast<const MemberAccessExpr*>(c->callee.get());
         LVal obj = gen_expr(m->object.get());
-        if (obj.type == VType::List && m->member == "append" &&
+        const bool list_like =
+            obj.type == VType::List || obj.type == VType::StrList;
+        if (list_like && m->member == "append" &&
             !c->args.empty()) {
             LVal a0 = gen_expr(c->args[0].get());
-            B->CreateCall(
-                llvm::cast<llvm::Function>(decl_vor(
-                    "vor_list_push", VType::Void, {VType::List, VType::Int})),
-                {obj.val, to_i64(a0)});
+            llvm::Value* boxed = to_i64(a0);
+            LVal a1;
+            bool has_a1 = c->args.size() >= 2;
+            if (has_a1) a1 = gen_expr(c->args[1].get());
+            const bool numeric_second = has_a1 && a1.type == VType::Int;
+            if (numeric_second) {
+                // append(value, count[, pos])
+                llvm::Value* count = to_i64(a1);
+                llvm::Value* len = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_len", VType::Int, {VType::List})),
+                    {obj.val});
+                llvm::Value* pos =
+                    c->args.size() >= 3
+                        ? to_i64(gen_expr(c->args[2].get()))
+                        : len;
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_insert_repeat", VType::Void,
+                        {VType::List, VType::Int, VType::Int, VType::Int})),
+                    {obj.val, pos, boxed, count});
+            } else if (has_a1) {
+                // append(value, pos)
+                llvm::Value* pos = to_i64(a1);
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_insert", VType::Void,
+                        {VType::List, VType::Int, VType::Int})),
+                    {obj.val, pos, boxed});
+            } else {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_push", VType::Void, {VType::List, VType::Int})),
+                    {obj.val, boxed});
+            }
             return {VType::Void, nullptr};
         }
-        if ((obj.type == VType::List || obj.type == VType::StrList ||
-             obj.type == VType::StrListList) &&
+        if (list_like && m->member == "insert" &&
+            c->args.size() >= 2) {
+            llvm::Value* pos = to_i64(gen_expr(c->args[0].get()));
+            llvm::Value* value = to_i64(gen_expr(c->args[1].get()));
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_insert", VType::Void,
+                    {VType::List, VType::Int, VType::Int})),
+                {obj.val, pos, value});
+            return {VType::Void, nullptr};
+        }
+        if (list_like && m->member == "erase") {
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            llvm::Value* lo = c->args.size() >= 1
+                                  ? to_i64(gen_expr(c->args[0].get()))
+                                  : B->getInt64(0);
+            llvm::Value* hi =
+                c->args.size() >= 2
+                    ? to_i64(gen_expr(c->args[1].get()))
+                    : B->CreateSub(len, B->getInt64(1), "erase.last");
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_erase", VType::Void,
+                    {VType::List, VType::Int, VType::Int})),
+                {obj.val, lo, hi});
+            return {VType::Void, nullptr};
+        }
+        if (list_like && m->member == "begin")
+            return {VType::UInt, B->getInt64(0)};
+        if (list_like && m->member == "end") {
+            llvm::Value* n = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            return {VType::UInt, n};
+        }
+        if (list_like && m->member == "replace" &&
+            c->args.size() >= 2) {
+            LVal a0 = gen_expr(c->args[0].get());
+            if ((a0.type == VType::Int || a0.type == VType::UInt) &&
+                c->args.size() >= 3 &&
+                gen_expr(c->args[2].get()).type == VType::List) {
+                llvm::Value* right = to_i64(gen_expr(c->args[1].get()));
+                LVal repl = gen_expr(c->args[2].get());
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_list_replace_range", VType::Void,
+                                  {VType::List, VType::Int, VType::Int,
+                                   VType::List})),
+                              {obj.val, a0.val, right, repl.val});
+            } else {
+                LVal a1 = gen_expr(c->args[1].get());
+                const bool is_str = obj.elem_type == VType::Str ||
+                                     obj.type == VType::StrList;
+                const bool is_float = obj.elem_type == VType::Float;
+                if (is_str) {
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_list_replace_value_str",
+                                      VType::Int,
+                                      {VType::List, VType::Str, VType::Str})),
+                                  {obj.val, a0.val, to_vstr(a1)});
+                } else if (is_float) {
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_list_replace_value_float",
+                                      VType::Int,
+                                      {VType::List, VType::Float,
+                                       VType::Float})),
+                                  {obj.val, to_fp(a0), to_fp(a1)});
+                } else {
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_list_replace_value", VType::Int,
+                                      {VType::List, VType::Int, VType::Int})),
+                                  {obj.val, to_i64(a0), to_i64(a1)});
+                }
+            }
+            return {VType::Void, nullptr};
+        }
+        if (list_like && m->member == "shuffle") {
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            llvm::Value* lo =
+                c->args.size() >= 1 ? to_i64(gen_expr(c->args[0].get()))
+                                    : B->getInt64(0);
+            llvm::Value* hi =
+                c->args.size() >= 2 ? to_i64(gen_expr(c->args[1].get()))
+                                    : len;
+            if (c->args.size() >= 3) {
+                llvm::Value* seed =
+                    to_i64(gen_expr(c->args[2].get()));
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_rng_seed", VType::Void,
+                                  {VType::Int})),
+                              {seed});
+            }
+            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                              "vor_list_shuffle_range", VType::Void,
+                              {VType::List, VType::Int, VType::Int})),
+                          {obj.val, lo, hi});
+            return {VType::Void, nullptr};
+        }
+        if (list_like && m->member == "clear") {
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_clear", VType::Void, {VType::List})),
+                {obj.val});
+            return {VType::Void, nullptr};
+        }
+        if (list_like && m->member == "reverse") {
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_reverse", VType::Void, {VType::List})),
+                {obj.val});
+            return {VType::Void, nullptr};
+        }
+        if (list_like &&
+            (m->member == "contains" || m->member == "find" ||
+             m->member == "count" || m->member == "remove") &&
+            !c->args.empty()) {
+            LVal needle = gen_expr(c->args[0].get());
+            const bool is_str = obj.elem_type == VType::Str ||
+                                 obj.type == VType::StrList;
+            const bool is_float = obj.elem_type == VType::Float;
+            const char* fn = nullptr;
+            VType ret = VType::Int;
+            if (m->member == "contains") {
+                fn = is_str     ? "vor_list_find_str"
+                     : is_float ? "vor_list_find_float"
+                                : "vor_list_find";
+            } else if (m->member == "find") {
+                fn = is_str     ? "vor_list_find_str"
+                     : is_float ? "vor_list_find_float"
+                                : "vor_list_find";
+            } else if (m->member == "count") {
+                fn = is_str     ? "vor_list_count_str"
+                     : is_float ? "vor_list_count_float"
+                                : "vor_list_count";
+            } else {
+                fn = is_str     ? "vor_list_remove_str"
+                     : is_float ? "vor_list_remove_float"
+                                : "vor_list_remove";
+            }
+            std::vector<VType> params{VType::List, VType::Int};
+            llvm::Value* key = to_i64(needle);
+            if (is_str) {
+                params = {VType::List, VType::Str};
+                key = needle.val;
+            } else if (is_float) {
+                params = {VType::List, VType::Float};
+                key = to_fp(needle);
+            }
+            if (m->member == "remove") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(
+                        decl_vor(fn, VType::Int, params)),
+                    {obj.val, key});
+                return {VType::Bool, B->CreateICmpNE(r, B->getInt64(0))};
+            }
+            llvm::Value* r = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(fn, VType::Int, params)),
+                {obj.val, key});
+            if (m->member == "contains")
+                return {VType::Bool, B->CreateICmpNE(r, B->getInt64(-1))};
+            return {VType::Int, r};
+        }
+        if (list_like && m->member == "slice") {
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            llvm::Value* lo = c->args.size() >= 1
+                                  ? to_i64(gen_expr(c->args[0].get()))
+                                  : B->getInt64(0);
+            llvm::Value* hi = c->args.size() >= 2
+                                  ? to_i64(gen_expr(c->args[1].get()))
+                                  : len;
+            llvm::Value* r = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_slice", VType::List,
+                    {VType::List, VType::Int, VType::Int})),
+                {obj.val, lo, hi});
+            LVal out{obj.type == VType::StrList ? VType::StrList : VType::List,
+                     r};
+            out.elem_type = obj.elem_type;
+            return out;
+        }
+        if (list_like && m->member == "copy") {
+            llvm::Value* r = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_copy", VType::List, {VType::List})),
+                {obj.val});
+            LVal out{obj.type == VType::StrList ? VType::StrList : VType::List,
+                     r};
+            out.elem_type = obj.elem_type;
+            return out;
+        }
+        if (list_like &&
+            (m->member == "sum" || m->member == "mean")) {
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            llvm::Value* lo = c->args.size() >= 1
+                                  ? to_i64(gen_expr(c->args[0].get()))
+                                  : B->getInt64(0);
+            llvm::Value* hi = c->args.size() >= 2
+                                  ? to_i64(gen_expr(c->args[1].get()))
+                                  : len;
+            const bool is_float = obj.elem_type == VType::Float;
+            const char* fn;
+            VType rt;
+            if (m->member == "sum") {
+                fn = is_float ? "vor_list_sum_float_as_int_range"
+                              : "vor_list_sum_range";
+                rt = VType::Int;
+            } else {
+                fn = is_float ? "vor_list_mean_float_range"
+                              : "vor_list_mean_int_range";
+                rt = VType::Float;
+            }
+            llvm::Value* r = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    fn, rt, {VType::List, VType::Int, VType::Int})),
+                {obj.val, lo, hi});
+            return {rt, r};
+        }
+        if (list_like && m->member == "sort") {
+            const bool str_elems = obj.type == VType::StrList ||
+                                   obj.elem_type == VType::Str;
+            const bool float_elems = obj.elem_type == VType::Float;
+            const Expr* cmp_expr = nullptr;
+            if (c->args.size() >= 3) {
+                cmp_expr = c->args[2].get();
+            } else {
+                for (const auto& [name, expr] : c->kwargs)
+                    if (name == "cmp") cmp_expr = expr.get();
+            }
+            // Integer lists use the optimized runtime sort. Other known
+            // element types are handled below with typed comparisons.
+            if (!cmp_expr && c->args.empty() && c->kwargs.empty() &&
+                !str_elems && !float_elems) {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_sort", VType::Void,
+                        {VType::List, VType::Int})),
+                    {obj.val, B->getInt64(0)});
+                return {VType::Void, nullptr};
+            }
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_len", VType::Int, {VType::List})),
+                {obj.val});
+            llvm::Value* lo = c->args.size() >= 1
+                                  ? to_i64(gen_expr(c->args[0].get()))
+                                  : B->getInt64(0);
+            llvm::Value* hi = c->args.size() >= 2
+                                  ? to_i64(gen_expr(c->args[1].get()))
+                                  : len;
+
+            // Resolve the comparator once. Lambda values are called through
+            // their closure pointer; named functions use the direct ABI.
+            llvm::Value* closure = nullptr;
+            llvm::Function* direct_fn = nullptr;
+            const LambdaExpr* lambda = nullptr;
+            const FunctionDefStmt* fn_def = nullptr;
+            VType cmp_ret = VType::Int;
+            std::vector<VType> cmp_params;
+            if (cmp_expr) {
+                if (cmp_expr->kind == ExprKind::Lambda) {
+                    lambda = static_cast<const LambdaExpr*>(cmp_expr);
+                    // Comparator parameters take the list element type. Set
+                    // this before generating the body so len(a) lowers safely.
+                    VType hint_elem = obj.elem_type;
+                    if (hint_elem == VType::Void && str_elems)
+                        hint_elem = VType::Str;
+                    if (hint_elem != VType::Void) {
+                        auto& hints = lambda_param_hints_[lambda];
+                        hints.assign(lambda->params.size(), VType::Void);
+                        for (size_t pi = 0; pi < hints.size() && pi < 2; ++pi)
+                            if (!lambda->params[pi]->type)
+                                hints[pi] = hint_elem;
+                    }
+                    LVal cl = gen_expr(cmp_expr);
+                    closure = cl.val;
+                    cmp_ret = lambda_ret_types_.count(lambda)
+                                  ? lambda_ret_types_[lambda]
+                                  : VType::Int;
+                    for (auto& p : lambda->params)
+                        cmp_params.push_back(param_type(*p));
+                    auto pit = lambda_param_types_.find(lambda);
+                    if (pit != lambda_param_types_.end())
+                        cmp_params = pit->second;
+                } else if (cmp_expr->kind == ExprKind::Identifier) {
+                    std::string cn =
+                        static_cast<const IdentifierExpr*>(cmp_expr)->name;
+                    LVal cv;
+                    if (lookup_var(cn, cv) && cv.type == VType::Closure) {
+                        closure = cv.slot
+                                      ? B->CreateLoad(B->getPtrTy(), cv.slot)
+                                      : cv.val;
+                        lambda = cv.lambda;
+                        if (lambda) {
+                            cmp_ret = lambda_ret_types_.count(lambda)
+                                          ? lambda_ret_types_[lambda]
+                                          : VType::Int;
+                            auto pit = lambda_param_types_.find(lambda);
+                            if (pit != lambda_param_types_.end())
+                                cmp_params = pit->second;
+                            else
+                                for (auto& p : lambda->params)
+                                    cmp_params.push_back(param_type(*p));
+                        }
+                    } else {
+                        direct_fn = mod_->getFunction(cn);
+                        auto dit = fn_defs_.find(cn);
+                        if (direct_fn && dit != fn_defs_.end()) {
+                            fn_def = dit->second;
+                            cmp_ret = fn_ret_of(cn);
+                            auto pit = fn_param_types_.find(cn);
+                            for (size_t i = 0; i < fn_def->params.size(); ++i) {
+                                VType t = param_type(*fn_def->params[i]);
+                                if (pit != fn_param_types_.end() &&
+                                    i < pit->second.size() &&
+                                    !fn_def->params[i]->type)
+                                    t = pit->second[i];
+                                cmp_params.push_back(t);
+                            }
+                        }
+                    }
+                }
+                if (!closure && !direct_fn)
+                    throw std::runtime_error(
+                        "list.sort: cmp must be a function or lambda");
+                if (cmp_params.size() < 2)
+                    throw std::runtime_error(
+                        "list.sort: cmp must accept two arguments");
+            }
+
+            auto raw_to_arg = [&](llvm::Value* raw, VType want) {
+                if (want == VType::Str)
+                    return B->CreateIntToPtr(raw, B->getPtrTy(), "cmp.str");
+                if (want == VType::Float)
+                    return B->CreateBitCast(raw, B->getDoubleTy(), "cmp.f");
+                if (want == VType::Bool)
+                    return B->CreateICmpNE(raw, B->getInt64(0), "cmp.b");
+                return raw;
+            };
+            auto emit_less = [&](llvm::Value* a, llvm::Value* b) {
+                if (!cmp_expr) {
+                    if (str_elems) {
+                        llvm::Value* as = B->CreateIntToPtr(
+                            a, B->getPtrTy(), "sort.a.str");
+                        llvm::Value* bs = B->CreateIntToPtr(
+                            b, B->getPtrTy(), "sort.b.str");
+                        llvm::Value* ord = B->CreateCall(
+                            llvm::cast<llvm::Function>(declare_runtime(
+                                "vor_str_cmp", B->getInt32Ty(),
+                                {B->getPtrTy(), B->getPtrTy()})),
+                            {as, bs}, "sort.cmp");
+                        return B->CreateICmpSLT(ord, B->getInt32(0),
+                                                "sort.strlt");
+                    }
+                    if (float_elems) {
+                        llvm::Value* af = B->CreateBitCast(
+                            a, B->getDoubleTy(), "sort.a.f");
+                        llvm::Value* bf = B->CreateBitCast(
+                            b, B->getDoubleTy(), "sort.b.f");
+                        return B->CreateFCmpOLT(af, bf, "sort.flt");
+                    }
+                    return B->CreateICmpSLT(a, b, "sort.lt");
+                }
+                std::vector<llvm::Value*> args;
+                std::vector<llvm::Type*> types;
+                VType at = cmp_params.size() > 0 ? cmp_params[0] : VType::Int;
+                VType bt = cmp_params.size() > 1 ? cmp_params[1] : VType::Int;
+                args.push_back(raw_to_arg(a, at));
+                args.push_back(raw_to_arg(b, bt));
+                llvm::Value* result = nullptr;
+                if (direct_fn) {
+                    std::vector<llvm::Value*> call_args{
+                        llvm::ConstantPointerNull::get(B->getPtrTy())};
+                    call_args.insert(call_args.end(), args.begin(), args.end());
+                    result = B->CreateCall(direct_fn, call_args, "cmp.res");
+                } else {
+                    auto* clI64 = B->CreateBitCast(
+                        closure, B->getInt64Ty()->getPointerTo());
+                    llvm::Value* fnraw = B->CreateLoad(
+                        B->getInt64Ty(),
+                        B->CreateGEP(B->getInt64Ty(), clI64,
+                                     B->getInt64(0)));
+                    types.push_back(B->getPtrTy());
+                    types.push_back(llvm_type(at));
+                    types.push_back(llvm_type(bt));
+                    auto* ft = llvm::FunctionType::get(llvm_type(cmp_ret), types,
+                                                       false);
+                    llvm::Value* fn =
+                        B->CreateIntToPtr(fnraw, ft->getPointerTo());
+                    std::vector<llvm::Value*> call_args{closure};
+                    call_args.insert(call_args.end(), args.begin(), args.end());
+                    result = B->CreateCall(ft, fn, call_args, "cmp.res");
+                }
+                llvm::Value* as_i64 = to_i64(LVal{cmp_ret, result});
+                // Match the interpreter: comparator true is represented by 1.
+                return B->CreateICmpEQ(as_i64, B->getInt64(1), "cmp.before");
+            };
+
+            // Bubble sort over [lo, hi). It keeps the IR simple and avoids
+            // exposing comparator callbacks through the C runtime.
+            llvm::Function* F = cur_bb()->getParent();
+            llvm::AllocaInst* i = make_alloca(VType::Int, F, "sort.i");
+            llvm::AllocaInst* j = make_alloca(VType::Int, F, "sort.j");
+            B->CreateStore(B->getInt64(0), i);
+            llvm::Value* range = B->CreateSub(hi, lo, "sort.range");
+            auto* outer_cond =
+                llvm::BasicBlock::Create(B->getContext(), "sort.oc", F);
+            auto* outer_body =
+                llvm::BasicBlock::Create(B->getContext(), "sort.ob", F);
+            auto* inner_cond =
+                llvm::BasicBlock::Create(B->getContext(), "sort.ic", F);
+            auto* inner_body =
+                llvm::BasicBlock::Create(B->getContext(), "sort.ib", F);
+            auto* do_swap =
+                llvm::BasicBlock::Create(B->getContext(), "sort.sw", F);
+            auto* skip_swap =
+                llvm::BasicBlock::Create(B->getContext(), "sort.nosw", F);
+            auto* inner_inc =
+                llvm::BasicBlock::Create(B->getContext(), "sort.ii", F);
+            auto* outer_inc =
+                llvm::BasicBlock::Create(B->getContext(), "sort.oi", F);
+            auto* end =
+                llvm::BasicBlock::Create(B->getContext(), "sort.end", F);
+            B->CreateBr(outer_cond);
+
+            B->SetInsertPoint(outer_cond);
+            llvm::Value* iv = B->CreateLoad(B->getInt64Ty(), i);
+            B->CreateCondBr(B->CreateICmpSLT(iv, range), outer_body, end);
+
+            B->SetInsertPoint(outer_body);
+            B->CreateStore(lo, j);
+            B->CreateBr(inner_cond);
+
+            B->SetInsertPoint(inner_cond);
+            llvm::Value* jv = B->CreateLoad(B->getInt64Ty(), j);
+            llvm::Value* iv2 = B->CreateLoad(B->getInt64Ty(), i);
+            llvm::Value* limit = B->CreateSub(
+                B->CreateSub(hi, B->getInt64(1)), iv2, "sort.limit");
+            B->CreateCondBr(B->CreateICmpSLT(jv, limit), inner_body, outer_inc);
+
+            auto get_el = [&](llvm::Value* idx) {
+                return B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_get", VType::Int,
+                        {VType::List, VType::Int})),
+                    {obj.val, idx}, "sort.el");
+            };
+            auto set_el = [&](llvm::Value* idx, llvm::Value* value) {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_set", VType::Void,
+                        {VType::List, VType::Int, VType::Int})),
+                    {obj.val, idx, value});
+            };
+
+            B->SetInsertPoint(inner_body);
+            llvm::Value* jv2 = B->CreateLoad(B->getInt64Ty(), j);
+            llvm::Value* jn = B->CreateAdd(jv2, B->getInt64(1));
+            llvm::Value* a = get_el(jv2);
+            llvm::Value* b = get_el(jn);
+            // If b belongs before a, exchange the two slots.
+            B->CreateCondBr(emit_less(b, a), do_swap, skip_swap);
+
+            B->SetInsertPoint(do_swap);
+            set_el(jv2, b);
+            set_el(jn, a);
+            B->CreateBr(inner_inc);
+
+            B->SetInsertPoint(skip_swap);
+            B->CreateBr(inner_inc);
+
+            B->SetInsertPoint(inner_inc);
+            llvm::Value* jv3 = B->CreateLoad(B->getInt64Ty(), j);
+            B->CreateStore(B->CreateAdd(jv3, B->getInt64(1)), j);
+            B->CreateBr(inner_cond);
+
+            B->SetInsertPoint(outer_inc);
+            llvm::Value* iv3 = B->CreateLoad(B->getInt64Ty(), i);
+            B->CreateStore(B->CreateAdd(iv3, B->getInt64(1)), i);
+            B->CreateBr(outer_cond);
+
+            B->SetInsertPoint(end);
+            return {VType::Void, nullptr};
+        }
+        if ((list_like || obj.type == VType::StrListList) &&
             (m->member == "len" || m->member == "length")) {
             llvm::Value* fn =
                 decl_vor("vor_list_len", VType::Int, {VType::List});
             return {VType::Int,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
+        }
+        if (obj.type == VType::Str &&
+            (m->member == "len" || m->member == "length")) {
+            llvm::Value* fn =
+                decl_vor("vor_str_len", VType::Int, {VType::Str});
+            return {VType::Int,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
+        }
+        if (obj.type == VType::Str &&
+            (m->member == "find" || m->member == "count") &&
+            !c->args.empty()) {
+            llvm::Value* needle = to_vstr(gen_expr(c->args[0].get()));
+            const char* rf =
+                m->member == "find" ? "vor_str_find" : "vor_str_count";
+            llvm::Value* fn = decl_vor(
+                rf, VType::Int, {VType::Str, VType::Str});
+            return {VType::Int,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                  {obj.val, needle})};
+        }
+        if (obj.type == VType::Str && m->member == "to_list") {
+            // Expand bytes into a list of char-valued slots.
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_len", VType::Int, {VType::Str})),
+                {obj.val});
+            llvm::Value* out = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_new", VType::List, {})),
+                {});
+            llvm::Function* F = cur_bb()->getParent();
+            llvm::AllocaInst* i =
+                make_alloca(VType::Int, F, "str.tolist.i");
+            B->CreateStore(B->getInt64(0), i);
+            llvm::BasicBlock* cond = llvm::BasicBlock::Create(
+                B->getContext(), "str.tolist.cond", F);
+            llvm::BasicBlock* body = llvm::BasicBlock::Create(
+                B->getContext(), "str.tolist.body", F);
+            llvm::BasicBlock* end = llvm::BasicBlock::Create(
+                B->getContext(), "str.tolist.end", F);
+            B->CreateBr(cond);
+            B->SetInsertPoint(cond);
+            llvm::Value* iv = B->CreateLoad(B->getInt64Ty(), i);
+            B->CreateCondBr(B->CreateICmpSLT(iv, len), body, end);
+            B->SetInsertPoint(body);
+            llvm::Value* ch = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_char_at", VType::Char,
+                    {VType::Str, VType::Int})),
+                {obj.val, iv});
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_push", VType::Void,
+                    {VType::List, VType::Int})),
+                {out, ch});
+            B->CreateStore(B->CreateAdd(iv, B->getInt64(1)), i);
+            B->CreateBr(cond);
+            B->SetInsertPoint(end);
+            LVal r{VType::List, out};
+            r.elem_type = VType::Char;
+            return r;
+        }
+        // Mutating string methods: the runtime returns a new VStr*, which is
+        // stored back through the receiver identifier when possible.
+        if (obj.type == VType::Str &&
+            (m->member == "append" || m->member == "erase" ||
+             m->member == "replace")) {
+            std::string recv_name;
+            llvm::Value* recv_slot = nullptr;
+            if (m->object->kind == ExprKind::Identifier) {
+                recv_name =
+                    static_cast<const IdentifierExpr*>(m->object.get())->name;
+                LVal target;
+                if (lookup_var(recv_name, target) && target.slot &&
+                    !target.is_const)
+                    recv_slot = target.slot;
+            }
+            auto store_back = [&](llvm::Value* value) -> LVal {
+                if (recv_slot) B->CreateStore(value, recv_slot);
+                return {VType::Void, nullptr};
+            };
+            if (m->member == "append" && !c->args.empty()) {
+                LVal a0 = gen_expr(c->args[0].get());
+                llvm::Value* len = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_len", VType::Int, {VType::Str})),
+                    {obj.val});
+                if (c->args.size() >= 2) {
+                    LVal a1 = gen_expr(c->args[1].get());
+                    const bool char_count_form =
+                        (a0.type == VType::Char ||
+                         a0.type == VType::Unichar ||
+                         a0.type == VType::Int ||
+                         a0.type == VType::UInt) &&
+                        (a1.type == VType::Int || a1.type == VType::UInt);
+                    if (char_count_form) {
+                        llvm::Value* pos =
+                            c->args.size() >= 3
+                                ? to_i64(gen_expr(c->args[2].get()))
+                                : len;
+                        llvm::Value* r = B->CreateCall(
+                            llvm::cast<llvm::Function>(decl_vor(
+                                "vor_str_insert_char", VType::Str,
+                                {VType::Str, VType::Int, VType::Int,
+                                 VType::Int})),
+                            {obj.val, to_i64(a0), a1.val, pos});
+                        return store_back(r);
+                    }
+                    llvm::Value* pos = a1.val;
+                    llvm::Value* text = to_vstr(a0);
+                    llvm::Value* r = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_str_insert", VType::Str,
+                            {VType::Str, VType::Str, VType::Int})),
+                        {obj.val, text, pos});
+                    return store_back(r);
+                }
+                llvm::Value* text = to_vstr(a0);
+                llvm::Value* pos = len;
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_insert", VType::Str,
+                        {VType::Str, VType::Str, VType::Int})),
+                    {obj.val, text, pos});
+                return store_back(r);
+            }
+            if (m->member == "erase") {
+                llvm::Value* len = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_len", VType::Int, {VType::Str})),
+                    {obj.val});
+                llvm::Value* last = B->CreateSub(len, B->getInt64(1));
+                llvm::Value* left =
+                    c->args.size() >= 1
+                        ? to_i64(gen_expr(c->args[0].get()))
+                        : B->getInt64(0);
+                llvm::Value* right =
+                    c->args.size() >= 2
+                        ? to_i64(gen_expr(c->args[1].get()))
+                        : last;
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_erase_range", VType::Str,
+                        {VType::Str, VType::Int, VType::Int})),
+                    {obj.val, left, right});
+                return store_back(r);
+            }
+            if (m->member == "replace" && c->args.size() >= 2) {
+                LVal a0 = gen_expr(c->args[0].get());
+                if ((a0.type == VType::Int || a0.type == VType::UInt) &&
+                    c->args.size() >= 3) {
+                    llvm::Value* right =
+                        to_i64(gen_expr(c->args[1].get()));
+                    llvm::Value* repl =
+                        to_vstr(gen_expr(c->args[2].get()));
+                    llvm::Value* r = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_str_replace_range", VType::Str,
+                            {VType::Str, VType::Int, VType::Int,
+                             VType::Str})),
+                        {obj.val, a0.val, right, repl});
+                    return store_back(r);
+                }
+                llvm::Value* a = to_vstr(a0);
+                llvm::Value* b = to_vstr(gen_expr(c->args[1].get()));
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_replace", VType::Str,
+                        {VType::Str, VType::Str, VType::Str})),
+                    {obj.val, a, b});
+                return store_back(r);
+            }
+        }
+        if (obj.type == VType::Str && m->member == "slice") {
+            llvm::Value* len = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_str_len", VType::Int, {VType::Str})),
+                {obj.val});
+            llvm::Value* start =
+                c->args.size() >= 1 ? to_i64(gen_expr(c->args[0].get()))
+                                    : B->getInt64(0);
+            llvm::Value* end =
+                c->args.size() >= 2 ? to_i64(gen_expr(c->args[1].get())) : len;
+            llvm::Value* fn = decl_vor(
+                "vor_str_slice", VType::Str,
+                {VType::Str, VType::Int, VType::Int});
+            return {VType::Str,
+                    B->CreateCall(llvm::cast<llvm::Function>(fn),
+                                  {obj.val, start, end})};
         }
         // dict 方法：len / contains / get / get_str
         if (obj.type == VType::Dict) {
@@ -4362,13 +6372,39 @@ LVal Gen::gen_call(const CallExpr* c) {
             }
             if (m->member == "get" && !c->args.empty()) {
                 LVal k = gen_expr(c->args[0].get());
-                const char* f = k.type == VType::Str ? "vor_dict_get_str"
-                                                     : "vor_dict_get_int";
+                const bool ks = k.type == VType::Str;
+                if (c->args.size() >= 2) {
+                    LVal def = gen_expr(c->args[1].get());
+                    const bool vs = def.type == VType::Str;
+                    const char* cf = ks ? "vor_dict_contains_str"
+                                        : "vor_dict_contains_int";
+                    llvm::Value* contains = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            cf, VType::Int,
+                            ks ? std::vector<VType>{VType::Dict, VType::Str}
+                               : std::vector<VType>{VType::Dict, VType::Int})),
+                        {obj.val, k.val});
+                    const char* gf =
+                        vs ? (ks ? "vor_dict_get_str_vstr"
+                                 : "vor_dict_get_int_vstr")
+                           : (ks ? "vor_dict_get_str" : "vor_dict_get_int");
+                    llvm::Value* got = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            gf, vs ? VType::Str : VType::Int,
+                            ks ? std::vector<VType>{VType::Dict, VType::Str}
+                               : std::vector<VType>{VType::Dict, VType::Int})),
+                        {obj.val, k.val});
+                    llvm::Value* dval = vs ? def.val : to_i64(def);
+                    llvm::Value* present = B->CreateICmpNE(
+                        contains, B->getInt64(0), "dict.has");
+                    return {vs ? VType::Str : VType::Int,
+                            B->CreateSelect(present, got, dval, "dict.get")};
+                }
+                const char* f = ks ? "vor_dict_get_str" : "vor_dict_get_int";
                 llvm::Value* fn =
                     decl_vor(f, VType::Int,
-                             k.type == VType::Str
-                                 ? std::vector<VType>{VType::Dict, VType::Str}
-                                 : std::vector<VType>{VType::Dict, VType::Int});
+                             ks ? std::vector<VType>{VType::Dict, VType::Str}
+                                : std::vector<VType>{VType::Dict, VType::Int});
                 return {VType::Int,
                         B->CreateCall(llvm::cast<llvm::Function>(fn),
                                       {obj.val, k.val})};
@@ -4386,15 +6422,395 @@ LVal Gen::gen_call(const CallExpr* c) {
                         B->CreateCall(llvm::cast<llvm::Function>(fn),
                                       {obj.val, k.val})};
             }
+            if (m->member == "erase" && !c->args.empty()) {
+                LVal k = gen_expr(c->args[0].get());
+                const bool ks = k.type == VType::Str;
+                const char* f =
+                    ks ? "vor_dict_erase_str" : "vor_dict_erase_int";
+                llvm::Value* fn = decl_vor(
+                    f, VType::Int,
+                    ks ? std::vector<VType>{VType::Dict, VType::Str}
+                       : std::vector<VType>{VType::Dict, VType::Int});
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(fn), {obj.val, k.val});
+                return {VType::Bool, B->CreateICmpNE(r, B->getInt64(0))};
+            }
+            if (m->member == "pop" && !c->args.empty()) {
+                LVal k = gen_expr(c->args[0].get());
+                const bool ks = k.type == VType::Str;
+                const bool has_def = c->args.size() >= 2;
+                LVal def;
+                bool vs = false;
+                if (has_def) {
+                    def = gen_expr(c->args[1].get());
+                    vs = def.type == VType::Str;
+                }
+                const char* rf =
+                    vs ? (ks ? "vor_dict_pop_str_vstr"
+                             : "vor_dict_pop_int_vstr")
+                       : (ks ? "vor_dict_pop_str" : "vor_dict_pop_int");
+                std::vector<VType> params{
+                    VType::Dict, ks ? VType::Str : VType::Int, VType::Int,
+                    vs ? VType::Str : VType::Int};
+                llvm::Value* dval =
+                    !has_def
+                        ? (vs ? static_cast<llvm::Value*>(
+                                    llvm::ConstantPointerNull::get(
+                                        B->getPtrTy()))
+                              : static_cast<llvm::Value*>(B->getInt64(0)))
+                        : (vs ? def.val : to_i64(def));
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, vs ? VType::Str : VType::Int, params)),
+                    {obj.val, k.val, B->getInt64(has_def ? 1 : 0), dval});
+                return {vs ? VType::Str : VType::Int, r};
+            }
+            if (m->member == "setdefault" && !c->args.empty()) {
+                LVal k = gen_expr(c->args[0].get());
+                const bool ks = k.type == VType::Str;
+                const bool has_def = c->args.size() >= 2;
+                LVal def;
+                bool vs = false;
+                if (has_def) {
+                    def = gen_expr(c->args[1].get());
+                    vs = def.type == VType::Str;
+                }
+                const char* rf =
+                    vs ? (ks ? "vor_dict_setdefault_str_vstr"
+                             : "vor_dict_setdefault_int_vstr")
+                       : (ks ? "vor_dict_setdefault_str_int"
+                             : "vor_dict_setdefault_int_int");
+                std::vector<VType> params{
+                    VType::Dict, ks ? VType::Str : VType::Int,
+                    vs ? VType::Str : VType::Int};
+                llvm::Value* dval =
+                    !has_def
+                        ? (vs ? static_cast<llvm::Value*>(
+                                    llvm::ConstantPointerNull::get(
+                                        B->getPtrTy()))
+                              : static_cast<llvm::Value*>(B->getInt64(0)))
+                        : (vs ? def.val : to_i64(def));
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, vs ? VType::Str : VType::Int, params)),
+                    {obj.val, k.val, dval});
+                return {vs ? VType::Str : VType::Int, r};
+            }
+            if (m->member == "keys" || m->member == "values") {
+                VType kt = obj.elem_params.size() > 0 ? obj.elem_params[0]
+                                                      : VType::Int;
+                VType vt = obj.elem_params.size() > 1 ? obj.elem_params[1]
+                                                      : VType::Int;
+                const bool keys = m->member == "keys";
+                const bool is_str = keys ? kt == VType::Str : vt == VType::Str;
+                const char* rf = keys ? (is_str ? "vor_dict_keys_str"
+                                                : "vor_dict_keys_int")
+                                      : (is_str ? "vor_dict_values_str"
+                                                : "vor_dict_values_int");
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::List, {VType::Dict})),
+                    {obj.val});
+                LVal out{is_str ? VType::StrList : VType::List, r};
+                out.elem_type = is_str ? VType::Str : VType::Int;
+                return out;
+            }
+            if (m->member == "items") {
+                VType kt = obj.elem_params.size() > 0 ? obj.elem_params[0]
+                                                      : VType::Int;
+                VType vt = obj.elem_params.size() > 1 ? obj.elem_params[1]
+                                                      : VType::Int;
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_items", VType::List,
+                        {VType::Dict, VType::Int, VType::Int})),
+                    {obj.val, B->getInt64(kt == VType::Str ? 1 : 0),
+                     B->getInt64(vt == VType::Str ? 1 : 0)});
+                LVal out{VType::List, r};
+                out.elem_type = VType::Pair;
+                out.elem_params = {kt, vt};
+                return out;
+            }
+            if (m->member == "popitem") {
+                VType kt = obj.elem_params.size() > 0 ? obj.elem_params[0]
+                                                      : VType::Int;
+                VType vt = obj.elem_params.size() > 1 ? obj.elem_params[1]
+                                                      : VType::Int;
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_popitem", VType::Pair, {VType::Dict})),
+                    {obj.val});
+                LVal out{VType::Pair, r};
+                out.elem_params = {kt, vt};
+                return out;
+            }
+            if (m->member == "fromkeys" && !c->args.empty()) {
+                LVal keys = gen_expr(c->args[0].get());
+                const bool ks = keys.type == VType::StrList ||
+                                keys.elem_type == VType::Str;
+                llvm::Value* def = B->getInt64(0);
+                bool vs = false;
+                if (c->args.size() >= 2) {
+                    LVal dv = gen_expr(c->args[1].get());
+                    vs = dv.type == VType::Str;
+                    def = vs ? dv.val : to_i64(dv);
+                }
+                const char* rf =
+                    ks ? "vor_dict_fromkeys_str" : "vor_dict_fromkeys_int";
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::Dict,
+                        {VType::List, vs ? VType::Str : VType::Int})),
+                    {keys.val, def});
+                LVal out{VType::Dict, r};
+                out.elem_params = {ks ? VType::Str : VType::Int,
+                                   vs ? VType::Str : VType::Int};
+                return out;
+            }
+            if (m->member == "clear") {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_clear", VType::Void, {VType::Dict})),
+                    {obj.val});
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "empty") {
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_len", VType::Int, {VType::Dict})),
+                    {obj.val});
+                return {VType::Bool,
+                        B->CreateICmpEQ(n, B->getInt64(0), "dict.empty")};
+            }
+            if (m->member == "copy") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_copy", VType::Dict, {VType::Dict})),
+                    {obj.val});
+                return {VType::Dict, r};
+            }
+            if (m->member == "update" && !c->args.empty()) {
+                LVal other = gen_expr(c->args[0].get());
+                if (other.type != VType::Dict)
+                    throw std::runtime_error(
+                        "dict.update expects another dict");
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_update", VType::Void,
+                        {VType::Dict, VType::Dict})),
+                    {obj.val, other.val});
+                return {VType::Void, nullptr};
+            }
         }
-        // set 方法：add / contains / len / remove
-        if (obj.type == VType::Set) {
+        // stack / queue methods (i64 elements; shared VList storage).
+        if (obj.type == VType::Stack || obj.type == VType::Queue) {
+            const bool is_stack = obj.type == VType::Stack;
+            if (m->member == "push" && !c->args.empty()) {
+                llvm::Value* v = to_i64(gen_expr(c->args[0].get()));
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_push", VType::Void,
+                        {VType::List, VType::Int})),
+                    {obj.val, v});
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "pop" ||
+                (is_stack && m->member == "top") ||
+                (!is_stack &&
+                 (m->member == "front" || m->member == "back"))) {
+                const char* rf =
+                    m->member == "pop"
+                        ? (is_stack ? "vor_stack_pop" : "vor_queue_pop")
+                        : m->member == "top"
+                              ? "vor_stack_top"
+                              : (m->member == "front" ? "vor_queue_front"
+                                                      : "vor_queue_back");
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::Int, {VType::List})),
+                    {obj.val});
+                return {VType::Int, r};
+            }
+            if (m->member == "empty") {
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_len", VType::Int, {VType::List})),
+                    {obj.val});
+                return {VType::Bool,
+                        B->CreateICmpEQ(n, B->getInt64(0), "cq.empty")};
+            }
+            if (m->member == "len" || m->member == "length") {
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_len", VType::Int, {VType::List})),
+                    {obj.val});
+                return {VType::Int, n};
+            }
+            if (m->member == "clear") {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_clear", VType::Void, {VType::List})),
+                    {obj.val});
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "contains" && !c->args.empty()) {
+                llvm::Value* v = to_i64(gen_expr(c->args[0].get()));
+                llvm::Value* at = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_find", VType::Int,
+                        {VType::List, VType::Int})),
+                    {obj.val, v});
+                return {VType::Bool,
+                        B->CreateICmpNE(at, B->getInt64(-1), "cq.has")};
+            }
+            if (m->member == "copy") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_copy", VType::List, {VType::List})),
+                    {obj.val});
+                return {obj.type, r};
+            }
+        }
+        // bin methods: append/erase/len/find/count/replace/slice/hex/decode.
+        if (obj.type == VType::Bin) {
+            auto arg_or = [&](size_t i, llvm::Value* fallback) {
+                return i < c->args.size()
+                           ? to_i64(gen_expr(c->args[i].get()))
+                           : fallback;
+            };
+            if (m->member == "append" && !c->args.empty()) {
+                LVal a0 = gen_expr(c->args[0].get());
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_len", VType::Int, {VType::Bin})),
+                    {obj.val});
+                llvm::Value* pos = arg_or(1, n);
+                if (a0.type == VType::Bin) {
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_bin_append_bin", VType::Void,
+                                      {VType::Bin, VType::Bin, VType::Int})),
+                                  {obj.val, a0.val, pos});
+                } else {
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_bin_append", VType::Void,
+                                      {VType::Bin, VType::Int, VType::Int})),
+                                  {obj.val, to_i64(a0), pos});
+                }
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "erase") {
+                llvm::Value* zero = B->getInt64(0);
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_len", VType::Int, {VType::Bin})),
+                    {obj.val});
+                llvm::Value* last = B->CreateSub(n, B->getInt64(1));
+                llvm::Value* left = arg_or(0, zero);
+                llvm::Value* right = arg_or(1, last);
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_bin_erase", VType::Void,
+                                  {VType::Bin, VType::Int, VType::Int})),
+                              {obj.val, left, right});
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "len" || m->member == "length") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_len", VType::Int, {VType::Bin})),
+                    {obj.val});
+                return {VType::UInt, r};
+            }
+            if (m->member == "find" && !c->args.empty()) {
+                LVal p = gen_expr(c->args[0].get());
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_find", VType::Int, {VType::Bin, VType::Bin})),
+                    {obj.val, p.val});
+                return {VType::Int, r};
+            }
+            if (m->member == "count" && !c->args.empty()) {
+                LVal p = gen_expr(c->args[0].get());
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_count", VType::Int, {VType::Bin, VType::Bin})),
+                    {obj.val, p.val});
+                return {VType::Int, r};
+            }
+            if (m->member == "replace" && c->args.size() >= 2) {
+                LVal a0 = gen_expr(c->args[0].get());
+                if ((a0.type == VType::Int || a0.type == VType::UInt) &&
+                    c->args.size() >= 3) {
+                    llvm::Value* left = a0.val;
+                    llvm::Value* right =
+                        to_i64(gen_expr(c->args[1].get()));
+                    LVal repl = gen_expr(c->args[2].get());
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_bin_replace_range", VType::Void,
+                                      {VType::Bin, VType::Int, VType::Int,
+                                       VType::Bin})),
+                                  {obj.val, left, right, repl.val});
+                } else {
+                    LVal oldp = a0;
+                    LVal repl = gen_expr(c->args[1].get());
+                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                      "vor_bin_replace_all", VType::Void,
+                                      {VType::Bin, VType::Bin, VType::Bin})),
+                                  {obj.val, oldp.val, repl.val});
+                }
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "slice") {
+                llvm::Value* zero = B->getInt64(0);
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_len", VType::Int, {VType::Bin})),
+                    {obj.val});
+                llvm::Value* start = arg_or(0, zero);
+                llvm::Value* end = arg_or(1, n);
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_slice", VType::Bin,
+                        {VType::Bin, VType::Int, VType::Int})),
+                    {obj.val, start, end});
+                return {VType::Bin, r};
+            }
+            if (m->member == "hex") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_hex", VType::Str, {VType::Bin})),
+                    {obj.val});
+                return {VType::Str, r};
+            }
+            if (m->member == "decode") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_bin_decode", VType::Str, {VType::Bin})),
+                    {obj.val});
+                return {VType::Str, r};
+            }
+        }
+        // set / undset methods: insert/erase/contains/len/algebra. Both
+        // reuse the sorted-list runtime; undset additionally accepts rehash.
+        if (obj.type == VType::Set || obj.type == VType::UndSet) {
             if (m->member == "add" || m->member == "insert") {
                 LVal v = gen_expr(c->args[0].get());
+                llvm::Value* key = to_i64(v);
+                const bool insert = m->member == "insert";
+                llvm::Value* existed = nullptr;
+                if (insert) {
+                    existed = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_set_contains", VType::Int,
+                            {VType::List, VType::Int})),
+                        {obj.val, key});
+                }
                 B->CreateCall(
                     llvm::cast<llvm::Function>(decl_vor(
                         "vor_set_add", VType::Void, {VType::List, VType::Int})),
-                    {obj.val, to_i64(v)});
+                    {obj.val, key});
+                if (insert)
+                    return {VType::Bool,
+                            B->CreateICmpEQ(existed, B->getInt64(0))};
                 return {VType::Void, nullptr};
             }
             if (m->member == "contains" || m->member == "has") {
@@ -4414,14 +6830,121 @@ LVal Gen::gen_call(const CallExpr* c) {
             }
             if (m->member == "remove" || m->member == "erase") {
                 LVal v = gen_expr(c->args[0].get());
+                llvm::Value* key = to_i64(v);
+                const bool erase = m->member == "erase";
+                if (erase) {
+                    llvm::Value* r = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_set_contains", VType::Int,
+                            {VType::List, VType::Int})),
+                        {obj.val, key});
+                    B->CreateCall(llvm::cast<llvm::Function>(
+                                      decl_vor("vor_set_remove", VType::Void,
+                                               {VType::List, VType::Int})),
+                                  {obj.val, key});
+                    return {VType::Bool,
+                            B->CreateICmpNE(r, B->getInt64(0))};
+                }
                 B->CreateCall(llvm::cast<llvm::Function>(
                                   decl_vor("vor_set_remove", VType::Void,
                                            {VType::List, VType::Int})),
-                              {obj.val, to_i64(v)});
+                              {obj.val, key});
                 return {VType::Void, nullptr};
             }
+            if (m->member == "empty") {
+                llvm::Value* n = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_set_len", VType::Int, {VType::List})),
+                    {obj.val});
+                return {VType::Bool,
+                        B->CreateICmpEQ(n, B->getInt64(0), "set.empty")};
+            }
+            if (m->member == "clear") {
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_clear", VType::Void, {VType::List})),
+                    {obj.val});
+                return {VType::Void, nullptr};
+            }
+            if (m->member == "min" || m->member == "max") {
+                const char* rf =
+                    m->member == "min" ? "vor_set_min" : "vor_set_max";
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(
+                        decl_vor(rf, VType::Int, {VType::List})),
+                    {obj.val});
+                return {VType::Int, r};
+            }
+            if (obj.type == VType::Set &&
+                (m->member == "lower_bound" ||
+                 m->member == "upper_bound")) {
+                LVal v = gen_expr(c->args[0].get());
+                const char* rf = m->member == "lower_bound"
+                                     ? "vor_set_lower_bound"
+                                     : "vor_set_upper_bound";
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::Int, {VType::List, VType::Int})),
+                    {obj.val, to_i64(v)});
+                return {VType::Int, r};
+            }
+            if (m->member == "count" && !c->args.empty()) {
+                LVal v = gen_expr(c->args[0].get());
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_set_count", VType::Int,
+                        {VType::List, VType::Int})),
+                    {obj.val, to_i64(v)});
+                return {VType::Int, r};
+            }
+            if (m->member == "copy") {
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_set_copy", VType::Set, {VType::List})),
+                    {obj.val});
+                return {obj.type, r};
+            }
+            if (m->member == "rehash" && obj.type == VType::UndSet) {
+                // The list-backed representation needs no rehashing.
+                (void)c;
+                return {VType::Void, nullptr};
+            }
+            if ((m->member == "union" || m->member == "intersection" ||
+                 m->member == "difference" ||
+                 m->member == "symmetric_difference") &&
+                !c->args.empty()) {
+                LVal other = gen_expr(c->args[0].get());
+                const char* rf =
+                    m->member == "union"
+                        ? "vor_set_union"
+                        : m->member == "intersection"
+                              ? "vor_set_intersection"
+                              : m->member == "difference"
+                                    ? "vor_set_difference"
+                                    : "vor_set_symmetric_difference";
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::Set, {VType::List, VType::List})),
+                    {obj.val, other.val});
+                return {obj.type, r};
+            }
+            if ((m->member == "is_subset" || m->member == "is_superset" ||
+                 m->member == "is_disjoint") &&
+                !c->args.empty()) {
+                LVal other = gen_expr(c->args[0].get());
+                const char* rf = m->member == "is_subset"
+                                     ? "vor_set_is_subset"
+                                     : m->member == "is_superset"
+                                           ? "vor_set_is_superset"
+                                           : "vor_set_is_disjoint";
+                llvm::Value* r = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        rf, VType::Int, {VType::List, VType::List})),
+                    {obj.val, other.val});
+                return {VType::Bool, B->CreateICmpNE(r, B->getInt64(0))};
+            }
         }
-        // tuple 方法：len
+        // tuple methods: len/get/swap
         if (obj.type == VType::Tuple &&
             (m->member == "len" || m->member == "length")) {
             llvm::Value* fn =
@@ -4429,22 +6952,76 @@ LVal Gen::gen_call(const CallExpr* c) {
             return {VType::Int,
                     B->CreateCall(llvm::cast<llvm::Function>(fn), {obj.val})};
         }
+        if (obj.type == VType::Tuple && m->member == "get" &&
+            !c->args.empty()) {
+            LVal idx = gen_expr(c->args[0].get());
+            llvm::Value* raw = B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_tuple_at_checked", VType::Int,
+                    {VType::Tuple, VType::Int})),
+                {obj.val, to_i64(idx)});
+            VType ft = VType::Int;
+            if (c->args[0]->kind == ExprKind::Literal) {
+                const auto* lit =
+                    static_cast<const LiteralExpr*>(c->args[0].get());
+                if (lit->lit_kind == LiteralExpr::LitKind::Int &&
+                    lit->int_val >= 0 &&
+                    (size_t)lit->int_val < obj.elem_params.size())
+                    ft = obj.elem_params[(size_t)lit->int_val];
+            }
+            if (ft == VType::Str)
+                return {VType::Str,
+                        B->CreateIntToPtr(raw, B->getPtrTy(), "tuple.get")};
+            if (ft == VType::Float)
+                return {VType::Float,
+                        B->CreateBitCast(raw, B->getDoubleTy(), "tuple.getf")};
+            return {ft, raw};
+        }
+        if ((obj.type == VType::Pair || obj.type == VType::Tuple) &&
+            m->member == "swap" && !c->args.empty()) {
+            LVal other = gen_expr(c->args[0].get());
+            const bool isPair = obj.type == VType::Pair;
+            llvm::Value* fn = decl_vor(
+                isPair ? "vor_pair_swap" : "vor_tuple_swap", VType::Void,
+                {isPair ? VType::Pair : VType::Tuple,
+                 isPair ? VType::Pair : VType::Tuple});
+            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                          {obj.val, other.val});
+            return {VType::Void, nullptr};
+        }
     }
 
-    // 用户函数
-    // 收集参数
-    std::vector<llvm::Value*> args;
-    std::vector<VType> argTypes;
-    for (auto& a : c->args) {
-        LVal v = gen_expr(a.get());
-        args.push_back(v.val);
-        argTypes.push_back(v.type);
-    }
-    (void)argTypes;
+    // 用户函数 / 闭包调用
     // 闭包调用：fname 是闭包变量时经函数指针间接调用（P3）
     {
         LVal cv;
         if (lookup_var(fname, cv) && cv.type == VType::Closure) {
+            std::vector<llvm::Value*> args;
+            std::vector<VType> argTypes;
+            if (cv.lambda) {
+                const auto& ps = cv.lambda->params;
+                auto bound = bind_call_args(ps, c->args, c->kwargs, 0,
+                                            "lambda");
+                auto ptit = lambda_param_types_.find(cv.lambda);
+                for (const auto& ba : bound) {
+                    size_t i = ba.param_index;
+                    VType want = param_type(*ps[i]);
+                    if (ptit != lambda_param_types_.end() &&
+                        i < ptit->second.size())
+                        want = ptit->second[i];
+                    args.push_back(coerce_arg(ba.value, want));
+                    argTypes.push_back(want);
+                }
+            } else {
+                if (!c->kwargs.empty())
+                    throw std::runtime_error(
+                        "keyword arguments require a statically known lambda");
+                for (auto& a : c->args) {
+                    LVal v = gen_expr(a.get());
+                    args.push_back(v.val);
+                    argTypes.push_back(v.type);
+                }
+            }
             llvm::Value* closure =
                 cv.slot ? B->CreateLoad(B->getPtrTy(), cv.slot) : cv.val;
             llvm::Value* clI64 =
@@ -4453,25 +7030,75 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->getInt64Ty(),
                 B->CreateGEP(B->getInt64Ty(), clI64, B->getInt64(0)));
             std::vector<llvm::Type*> ft;
-            ft.push_back(B->getPtrTy());  // 闭包指针
-            for (auto& t : argTypes) ft.push_back(llvm_type(t));
-            llvm::FunctionType* Ftype =
-                llvm::FunctionType::get(llvm_type(VType::Int), ft, false);
-            llvm::Value* fn = B->CreateIntToPtr(fnraw, Ftype->getPointerTo());
+            ft.push_back(B->getPtrTy());  // closure pointer
             std::vector<llvm::Value*> callArgs;
             callArgs.push_back(closure);
+            VType retType = VType::Int;
+            if (cv.lambda) {
+                auto rit = lambda_ret_types_.find(cv.lambda);
+                if (rit != lambda_ret_types_.end()) retType = rit->second;
+                for (size_t i = 0; i < args.size(); ++i)
+                    ft.push_back(llvm_type(argTypes[i]));
+            } else {
+                for (auto& t : argTypes) ft.push_back(llvm_type(t));
+            }
             for (auto& a : args) callArgs.push_back(a);
-            return {VType::Int, B->CreateCall(Ftype, fn, callArgs, "call")};
+            llvm::FunctionType* Ftype =
+                llvm::FunctionType::get(llvm_type(retType), ft, false);
+            llvm::Value* fn = B->CreateIntToPtr(fnraw, Ftype->getPointerTo());
+            llvm::Value* r = B->CreateCall(Ftype, fn, callArgs, "call");
+            return {retType, r};
         }
     }
     // 目标 Function（签名首参数为 closure 指针，普通调用传 null 占位）
     llvm::Function* callee = mod_->getFunction(fname);
     if (callee) {
+        if (deleted_fns_.count(fname))
+            throw std::runtime_error("function '" + fname +
+                                     "' was deleted by del");
+        auto dit = fn_defs_.find(fname);
         std::vector<llvm::Value*> callArgs;
         callArgs.push_back(llvm::ConstantPointerNull::get(B->getPtrTy()));
-        for (auto& a : args) callArgs.push_back(a);
+        std::vector<VType> argTypes;
+        if (dit != fn_defs_.end()) {
+            const auto& ps = dit->second->params;
+            auto bound = bind_call_args(ps, c->args, c->kwargs, 0,
+                                        "function '" + fname + "'");
+            auto pit = fn_param_types_.find(fname);
+            for (const auto& ba : bound) {
+                size_t i = ba.param_index;
+                VType want = param_type(*ps[i]);
+                if (pit != fn_param_types_.end() && i < pit->second.size() &&
+                    !ps[i]->type && !ps[i]->is_vararg)
+                    want = pit->second[i];
+                callArgs.push_back(coerce_arg(ba.value, want));
+                argTypes.push_back(want);
+            }
+        } else {
+            if (!c->kwargs.empty())
+                throw std::runtime_error("unknown function '" + fname +
+                                         "' does not accept keyword arguments");
+            for (auto& a : c->args) {
+                LVal v = gen_expr(a.get());
+                callArgs.push_back(v.val);
+                argTypes.push_back(v.type);
+            }
+            auto pit = fn_param_types_.find(fname);
+            for (size_t i = 1; i < callArgs.size(); ++i) {
+                size_t ai = i - 1;
+                if (pit == fn_param_types_.end() || ai >= pit->second.size())
+                    continue;
+                VType want = pit->second[ai];
+                LVal from{argTypes[ai], callArgs[i]};
+                callArgs[i] = coerce_arg(from, want);
+            }
+        }
         llvm::Value* r = B->CreateCall(callee, callArgs, "call");
-        return {fn_ret_of(fname), r};
+        LVal result{fn_ret_of(fname), r};
+        auto rit = fn_ret_elem_params_.find(fname);
+        if (rit != fn_ret_elem_params_.end())
+            result.elem_params = rit->second;
+        return result;
     }
     // 未转发扩展模块调用（如 render3d./game2d. 等 P4
     // 按需裁减项）：明确报错而非崩溃
@@ -4480,7 +7107,13 @@ LVal Gen::gen_call(const CallExpr* c) {
             "编译错误：不支持的模块调用 '" + fname +
             "'（编译器尚未转发该扩展模块，请改用解释器运行）");
     }
-    return {VType::Void, nullptr};
+    if (!fname.empty()) {
+        throw std::runtime_error(
+            "unknown function or builtin '" + fname + "'" +
+            vortex::suggest::did_you_mean(fname, ident_candidates()));
+    }
+    throw std::runtime_error(
+        "unsupported method call on a non-identifier receiver");
 }
 
 VType Gen::fn_ret_of(const std::string& fnname) {
@@ -4506,30 +7139,54 @@ VType Gen::infer_expr_type(const Expr* e) {
                     return VType::Str;
                 case LiteralExpr::LitKind::Bool:
                     return VType::Bool;
+                case LiteralExpr::LitKind::None:
+                    return VType::None;
                 default:
                     return VType::Int;
             }
         }
         case ExprKind::Identifier: {
+            auto* id = static_cast<const IdentifierExpr*>(e);
+            if (scan_fn_) {
+                auto pit = fn_param_types_.find(scan_fn_->name);
+                if (pit != fn_param_types_.end())
+                    for (size_t i = 0; i < scan_fn_->params.size() &&
+                                    i < pit->second.size();
+                         ++i)
+                        if (scan_fn_->params[i]->name == id->name)
+                            return pit->second[i];
+            }
             LVal v;
-            if (lookup_var(static_cast<const IdentifierExpr*>(e)->name, v))
-                return v.type;
+            if (lookup_var(id->name, v)) return v.type;
+            auto git = top_level_types_.find(id->name);
+            if (git != top_level_types_.end()) return git->second;
             return VType::Int;
         }
         case ExprKind::Cast: {
             auto* c = static_cast<const CastExpr*>(e);
             std::string t = c->target_type;
             if (t == "float" || t == "double") return VType::Float;
-            if (t == "str") return VType::Str;
+            if (t == "str" || t == "unistr") return VType::Str;
+            if (t == "bin") return VType::Bin;
             if (t == "bool") return VType::Bool;
+            if (t == "char") return VType::Char;
+            if (t == "unichar") return VType::Unichar;
+            if (t == "uint" || t == "ulong" || t == "ushort")
+                return VType::UInt;
             return VType::Int;
         }
         case ExprKind::UnaryOp: {
             auto* u = static_cast<const UnaryOpExpr*>(e);
             if (u->op == "!" || u->op == "not") return VType::Bool;
-            if (u->op == "~") {  // 解引用 Ref 按其 pointee
-                LVal v = gen_expr(u->operand.get());
-                if (v.ref_pointee != VType::Void) return v.ref_pointee;
+            if (u->op == "~") {  // 解引用 Ref 按其 pointee（纯类型推断，不发码）
+                if (u->operand->kind == ExprKind::Identifier) {
+                    LVal v;
+                    if (lookup_var(static_cast<const IdentifierExpr*>(
+                                       u->operand.get())->name,
+                                   v) &&
+                        v.ref_pointee != VType::Void)
+                        return v.ref_pointee;
+                }
                 return VType::Int;
             }
             if (u->op == "@") return VType::Ref;
@@ -4548,6 +7205,8 @@ VType Gen::infer_expr_type(const Expr* e) {
                 return VType::Float;  // 浮点算术
             if (op == "+" && (l == VType::Str || r == VType::Str))
                 return VType::Str;  // 字符串拼接
+            if (op == "+" && l == VType::Bin && r == VType::Bin)
+                return VType::Bin;
             return VType::Int;
         }
         case ExprKind::TernaryOp: {
@@ -4558,11 +7217,19 @@ VType Gen::infer_expr_type(const Expr* e) {
             // 构造调用 Class(...) ->
             // Object（供方法/函数返回类型推断出指针返回）
             auto* c = static_cast<const CallExpr*>(e);
+            std::string nm;
             if (c->callee->kind == ExprKind::Identifier) {
-                const std::string& cn =
-                    static_cast<const IdentifierExpr*>(c->callee.get())->name;
-                if (classes_.count(cn)) return VType::Object;
+                nm = static_cast<const IdentifierExpr*>(c->callee.get())->name;
+                if (classes_.count(nm)) return VType::Object;
+            } else if (c->callee->kind == ExprKind::MemberAccess) {
+                auto* m = static_cast<const MemberAccessExpr*>(c->callee.get());
+                if (m->object->kind == ExprKind::Identifier)
+                    nm = static_cast<const IdentifierExpr*>(m->object.get())->name +
+                         "." + m->member;
             }
+            auto rit = fn_ret_map_.find(nm);
+            if (rit != fn_ret_map_.end()) return rit->second;
+            if (nm == "thread.try_recv") return VType::Optional;
             return VType::Int;
         }
         default:
@@ -4570,15 +7237,23 @@ VType Gen::infer_expr_type(const Expr* e) {
     }
 }
 
-// 推断函数返回类型：取返回值最“宽”的类型（float > str > bool > int）
-VType Gen::infer_fn_ret(const FunctionDefStmt* fd) {
+// Infer the common return type of a statement block. This is shared by named
+// functions and lambdas; nested control-flow blocks are visited conservatively.
+VType Gen::infer_block_ret(const std::vector<StmtPtr>& body) {
     VType rt = VType::Int;
+    bool sawNone = false;
+    bool sawValue = false;
     auto widen = [&](VType t) {
+        if (t == VType::None) {
+            sawNone = true;
+            return;
+        }
+        sawValue = true;
         if (t == VType::Object) {
             rt = VType::Object;
             return;
-        }  // 类实例：指针返回优先
-        if (rt == VType::Object) return;  // 已确定为 Object，不再降级
+        }
+        if (rt == VType::Object) return;
         if (t == VType::Float)
             rt = VType::Float;
         else if (t == VType::Str && rt != VType::Float)
@@ -4586,10 +7261,9 @@ VType Gen::infer_fn_ret(const FunctionDefStmt* fd) {
         else if (t == VType::Bool && rt == VType::Int)
             rt = VType::Bool;
     };
-    // 遍历函数体所有 return 语句
-    std::vector<const BlockStmt*> blocks{fd->body.get()};
+    std::vector<const std::vector<StmtPtr>*> blocks{&body};
     for (size_t bi = 0; bi < blocks.size(); ++bi) {
-        for (auto& st : blocks[bi]->stmts) {
+        for (const auto& st : *blocks[bi]) {
             switch (st->kind) {
                 case StmtKind::Return: {
                     auto* r = static_cast<const ReturnStmt*>(st.get());
@@ -4597,30 +7271,26 @@ VType Gen::infer_fn_ret(const FunctionDefStmt* fd) {
                     break;
                 }
                 case StmtKind::Block:
-                    blocks.push_back(static_cast<const BlockStmt*>(st.get()));
+                    blocks.push_back(&static_cast<const BlockStmt*>(st.get())->stmts);
                     break;
                 case StmtKind::If: {
                     auto* i = static_cast<const IfStmt*>(st.get());
-                    blocks.push_back(i->then_body.get());
-                    for (auto& el : i->elif_list)
-                        blocks.push_back(el.body.get());
-                    if (i->else_body) blocks.push_back(i->else_body.get());
+                    blocks.push_back(&i->then_body->stmts);
+                    for (auto& el : i->elif_list) blocks.push_back(&el.body->stmts);
+                    if (i->else_body) blocks.push_back(&i->else_body->stmts);
                     break;
                 }
                 case StmtKind::ForIn:
-                    blocks.push_back(
-                        static_cast<const ForInStmt*>(st.get())->body.get());
+                    blocks.push_back(&static_cast<const ForInStmt*>(st.get())->body->stmts);
                     break;
                 case StmtKind::While:
-                    blocks.push_back(
-                        static_cast<const WhileStmt*>(st.get())->body.get());
+                    blocks.push_back(&static_cast<const WhileStmt*>(st.get())->body->stmts);
                     break;
                 case StmtKind::TryCatch: {
                     auto* t = static_cast<const TryCatchStmt*>(st.get());
-                    blocks.push_back(t->try_body.get());
-                    if (t->catch_body) blocks.push_back(t->catch_body.get());
-                    if (t->finally_body)
-                        blocks.push_back(t->finally_body.get());
+                    blocks.push_back(&t->try_body->stmts);
+                    if (t->catch_body) blocks.push_back(&t->catch_body->stmts);
+                    if (t->finally_body) blocks.push_back(&t->finally_body->stmts);
                     break;
                 }
                 default:
@@ -4628,7 +7298,445 @@ VType Gen::infer_fn_ret(const FunctionDefStmt* fd) {
             }
         }
     }
+    if (sawNone && !sawValue) return VType::None;
     return rt;
+}
+
+VType Gen::infer_fn_ret(const FunctionDefStmt* fd) {
+    return infer_block_ret(fd->body->stmts);
+}
+
+// ---- signature pre-registration / call-site parameter inference ----
+//
+// Untyped `def f(x)` parameters historically defaulted to i64, which made
+// `f("text")` produce a ptr-vs-i64 LLVM verifier error (and depended on the
+// caller being generated after the callee). We first register every top-level
+// function, then scan call sites and use obvious literal/expression types to
+// refine untyped parameters before any function body is emitted.
+
+static std::string call_name_of(const CallExpr* c) {
+    if (c->callee->kind == ExprKind::Identifier)
+        return static_cast<const IdentifierExpr*>(c->callee.get())->name;
+    if (c->callee->kind == ExprKind::MemberAccess) {
+        auto* m = static_cast<const MemberAccessExpr*>(c->callee.get());
+        if (m->object->kind == ExprKind::Identifier)
+            return static_cast<const IdentifierExpr*>(m->object.get())->name +
+                   "." + m->member;
+    }
+    return "";
+}
+
+void Gen::note_call(const CallExpr* c) {
+    std::string name = call_name_of(c);
+    if (name.empty()) return;
+
+        auto pit = fn_param_types_.find(name);
+        if (pit != fn_param_types_.end()) {
+            auto uit = fn_param_unknown_.find(name);
+            auto observe = [&](size_t i, const Expr* arg) {
+                if (i >= pit->second.size()) return;
+                if (uit != fn_param_unknown_.end() && i < uit->second.size() &&
+                    !uit->second[i])
+                    return;  // explicitly typed by the user
+                VType observed = infer_expr_type(arg);
+                if (observed == VType::Str || observed == VType::Float ||
+                    observed == VType::Object || observed == VType::List ||
+                    observed == VType::Dict || observed == VType::UInt ||
+                    observed == VType::Set || observed == VType::UndSet ||
+                    observed == VType::Bin || observed == VType::Json)
+                    pit->second[i] = observed;
+            };
+            for (size_t i = 0; i < c->args.size() && i < pit->second.size(); ++i)
+                observe(i, c->args[i].get());
+            auto dit = fn_defs_.find(name);
+            if (dit != fn_defs_.end()) {
+                for (const auto& [kw, arg] : c->kwargs) {
+                    for (size_t i = 0; i < dit->second->params.size(); ++i) {
+                        if (dit->second->params[i]->name == kw) {
+                            observe(i, arg.get());
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Propagate through wrappers: if `def shout(x) { return greet(x); }`
+            // and greet's parameter is known to be Str, then x is Str too.
+            if (scan_fn_) {
+                auto callerPit = fn_param_types_.find(scan_fn_->name);
+                if (callerPit == fn_param_types_.end()) return;
+                auto propagate = [&](size_t i, const Expr* arg) {
+                    if (i >= pit->second.size() ||
+                        arg->kind != ExprKind::Identifier)
+                        return;
+                    const std::string& an =
+                        static_cast<const IdentifierExpr*>(arg)->name;
+                    for (size_t j = 0; j < scan_fn_->params.size(); ++j) {
+                        const auto& p = scan_fn_->params[j];
+                        if (p->type || p->name != an ||
+                            j >= callerPit->second.size())
+                            continue;
+                        VType known = pit->second[i];
+                        if (known == VType::Str || known == VType::Float ||
+                            known == VType::Object || known == VType::List ||
+                            known == VType::Dict)
+                            callerPit->second[j] = known;
+                    }
+                };
+                for (size_t i = 0; i < c->args.size(); ++i)
+                    propagate(i, c->args[i].get());
+                if (dit != fn_defs_.end()) {
+                    for (const auto& [kw, arg] : c->kwargs) {
+                        for (size_t i = 0; i < dit->second->params.size(); ++i) {
+                            if (dit->second->params[i]->name == kw) {
+                                propagate(i, arg.get());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+    // Inside a function body, operators/builtins can reveal an untyped
+    // parameter: `"x" + p` / `print(p)` etc. Handle the common concatenation
+    // case here via scan_calls_in_expr for binary nodes (see below).
+}
+
+void Gen::scan_calls_in_expr(const Expr* e) {
+    if (!e) return;
+    switch (e->kind) {
+        case ExprKind::Literal:
+        case ExprKind::Identifier:
+            return;
+        case ExprKind::UnaryOp:
+            scan_calls_in_expr(static_cast<const UnaryOpExpr*>(e)->operand.get());
+            return;
+        case ExprKind::BinaryOp: {
+            auto* b = static_cast<const BinaryOpExpr*>(e);
+            // String concatenation with a parameter proves it is a string.
+            if (b->op == "+" && scan_fn_) {
+                auto isParam = [&](const Expr* x, std::string& pn) {
+                    if (x->kind != ExprKind::Identifier) return false;
+                    pn = static_cast<const IdentifierExpr*>(x)->name;
+                    for (auto& p : scan_fn_->params)
+                        if (!p->type && p->name == pn) return true;
+                    return false;
+                };
+                std::string pn;
+                bool leftStr = infer_expr_type(b->left.get()) == VType::Str;
+                bool rightStr = infer_expr_type(b->right.get()) == VType::Str;
+                if (leftStr && isParam(b->right.get(), pn)) {
+                    auto pit = fn_param_types_.find(scan_fn_->name);
+                    if (pit == fn_param_types_.end()) return;
+                    for (size_t i = 0; i < scan_fn_->params.size(); ++i)
+                        if (scan_fn_->params[i]->name == pn && i < pit->second.size())
+                            pit->second[i] = VType::Str;
+                } else if (rightStr && isParam(b->left.get(), pn)) {
+                    auto pit = fn_param_types_.find(scan_fn_->name);
+                    if (pit == fn_param_types_.end()) return;
+                    for (size_t i = 0; i < scan_fn_->params.size(); ++i)
+                        if (scan_fn_->params[i]->name == pn && i < pit->second.size())
+                            pit->second[i] = VType::Str;
+                }
+            }
+            scan_calls_in_expr(b->left.get());
+            scan_calls_in_expr(b->right.get());
+            return;
+        }
+        case ExprKind::TernaryOp: {
+            auto* t = static_cast<const TernaryOpExpr*>(e);
+            scan_calls_in_expr(t->cond.get());
+            scan_calls_in_expr(t->then_e.get());
+            scan_calls_in_expr(t->else_e.get());
+            return;
+        }
+        case ExprKind::AssignOp: {
+            auto* a = static_cast<const AssignOpExpr*>(e);
+            scan_calls_in_expr(a->target.get());
+            scan_calls_in_expr(a->value.get());
+            return;
+        }
+        case ExprKind::Call: {
+            auto* c = static_cast<const CallExpr*>(e);
+            if (c->callee->kind == ExprKind::Identifier) {
+                const std::string& cn =
+                    static_cast<const IdentifierExpr*>(c->callee.get())->name;
+                auto decls = lambda_var_decls_.find(cn);
+                if (decls != lambda_var_decls_.end()) {
+                    for (const LambdaExpr* le : decls->second) {
+                        auto& hints = lambda_param_hints_[le];
+                        hints.assign(le->params.size(), VType::Void);
+                        auto observe = [&](size_t pi, const Expr* arg) {
+                            if (pi >= hints.size() || pi >= le->params.size())
+                                return;
+                            if (le->params[pi]->type) return;
+                            VType t = infer_expr_type(arg);
+                            if (t != VType::Int && t != VType::Void)
+                                hints[pi] = t;
+                        };
+                        for (size_t i = 0; i < c->args.size(); ++i)
+                            observe(i, c->args[i].get());
+                        for (const auto& [kw, arg] : c->kwargs) {
+                            for (size_t i = 0; i < le->params.size(); ++i)
+                                if (le->params[i]->name == kw) {
+                                    observe(i, arg.get());
+                                    break;
+                                }
+                        }
+                    }
+                }
+            }
+            note_call(c);
+            scan_calls_in_expr(c->callee.get());
+            for (auto& a : c->args) scan_calls_in_expr(a.get());
+            for (auto& kv : c->kwargs) scan_calls_in_expr(kv.second.get());
+            return;
+        }
+        case ExprKind::MemberAccess:
+            scan_calls_in_expr(static_cast<const MemberAccessExpr*>(e)->object.get());
+            return;
+        case ExprKind::Subscript: {
+            auto* s = static_cast<const SubscriptExpr*>(e);
+            scan_calls_in_expr(s->object.get());
+            scan_calls_in_expr(s->index.get());
+            return;
+        }
+        case ExprKind::ListInit:
+            for (auto& el : static_cast<const ListInitExpr*>(e)->elements)
+                scan_calls_in_expr(el.get());
+            return;
+        case ExprKind::DictInit:
+            for (auto& kv : static_cast<const DictInitExpr*>(e)->pairs) {
+                scan_calls_in_expr(kv.key.get());
+                scan_calls_in_expr(kv.value.get());
+            }
+            return;
+        case ExprKind::Lambda: {
+            auto* l = static_cast<const LambdaExpr*>(e);
+            for (auto& st : l->body) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case ExprKind::Cast:
+            scan_calls_in_expr(static_cast<const CastExpr*>(e)->value.get());
+            return;
+        default:
+            return;
+    }
+}
+
+void Gen::scan_calls_in_stmt(const Stmt* s) {
+    if (!s) return;
+    switch (s->kind) {
+        case StmtKind::VarDecl:
+            for (auto& nm : static_cast<const VarDeclStmt*>(s)->names) {
+                if (nm.second && nm.second->kind == ExprKind::Lambda)
+                    lambda_var_decls_[nm.first].push_back(
+                        static_cast<const LambdaExpr*>(nm.second.get()));
+                scan_calls_in_expr(nm.second.get());
+            }
+            return;
+        case StmtKind::ConstDecl:
+            scan_calls_in_expr(static_cast<const ConstDeclStmt*>(s)->value.get());
+            return;
+        case StmtKind::Assign:
+            scan_calls_in_expr(static_cast<const AssignStmt*>(s)->assign.get());
+            return;
+        case StmtKind::ExprStmt:
+            scan_calls_in_expr(static_cast<const ExprStmt*>(s)->expr.get());
+            return;
+        case StmtKind::Return:
+            scan_calls_in_expr(static_cast<const ReturnStmt*>(s)->value.get());
+            return;
+        case StmtKind::Block:
+            for (auto& st : static_cast<const BlockStmt*>(s)->stmts)
+                scan_calls_in_stmt(st.get());
+            return;
+        case StmtKind::If: {
+            auto* i = static_cast<const IfStmt*>(s);
+            scan_calls_in_expr(i->cond.get());
+            for (auto& st : i->then_body->stmts) scan_calls_in_stmt(st.get());
+            for (auto& el : i->elif_list) {
+                scan_calls_in_expr(el.cond.get());
+                for (auto& st : el.body->stmts) scan_calls_in_stmt(st.get());
+            }
+            if (i->else_body)
+                for (auto& st : i->else_body->stmts) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case StmtKind::ForIn: {
+            auto* f = static_cast<const ForInStmt*>(s);
+            scan_calls_in_expr(f->container.get());
+            for (auto& st : f->body->stmts) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case StmtKind::While: {
+            auto* w = static_cast<const WhileStmt*>(s);
+            scan_calls_in_expr(w->cond.get());
+            for (auto& st : w->body->stmts) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case StmtKind::TryCatch: {
+            auto* t = static_cast<const TryCatchStmt*>(s);
+            for (auto& st : t->try_body->stmts) scan_calls_in_stmt(st.get());
+            if (t->catch_body)
+                for (auto& st : t->catch_body->stmts) scan_calls_in_stmt(st.get());
+            if (t->finally_body)
+                for (auto& st : t->finally_body->stmts) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case StmtKind::Raise:
+            scan_calls_in_expr(static_cast<const RaiseStmt*>(s)->value.get());
+            return;
+        case StmtKind::Del:
+            for (auto& e : static_cast<const DelStmt*>(s)->targets)
+                scan_calls_in_expr(e.get());
+            return;
+        case StmtKind::Match: {
+            auto* m = static_cast<const MatchStmt*>(s);
+            scan_calls_in_expr(m->subject.get());
+            for (auto& c : m->cases)
+                for (auto& st : c.body->stmts) scan_calls_in_stmt(st.get());
+            return;
+        }
+        case StmtKind::ClassDecl: {
+            auto* cd = static_cast<const ClassDeclStmt*>(s);
+            for (auto& method : cd->methods) {
+                scan_fn_ = method.get();
+                for (auto& st : method->body->stmts) scan_calls_in_stmt(st.get());
+                scan_fn_ = nullptr;
+            }
+            return;
+        }
+        default:
+            return;
+    }
+}
+
+void Gen::register_top_level_signatures() {
+    // Record top-level variable types first so default expressions such as
+    // `def f(x = prefix)` can infer the parameter type before code generation.
+    for (const auto& st : prog_.stmts) {
+        if (st->kind == StmtKind::ConstDecl) {
+            const auto* cd = static_cast<const ConstDeclStmt*>(st.get());
+            const Expr* init = cd->value.get();
+            const TypeSpec* ts = cd->type.get();
+            VType t = ts ? type_from_name(ts->base_name) : VType::Int;
+            if (init && (!ts || ts->base_name == "auto"))
+                t = infer_expr_type(init);
+            else if (init && t == VType::Int) {
+                VType it = infer_expr_type(init);
+                if (it == VType::Str || it == VType::Float ||
+                    it == VType::Object || it == VType::List ||
+                    it == VType::Dict || it == VType::UInt ||
+                    it == VType::Set || it == VType::UndSet ||
+                    it == VType::Bin)
+                    t = it;
+            }
+            top_level_types_[cd->name] = t;
+            continue;
+        }
+        if (st->kind != StmtKind::VarDecl) continue;
+        const auto* vd = static_cast<const VarDeclStmt*>(st.get());
+        for (size_t i = 0; i < vd->names.size(); ++i) {
+            const Expr* init = vd->names[i].second.get();
+            VType t = VType::Int;
+            if (vd->type) t = type_from_name(vd->type->base_name);
+            if (init && (!vd->type || vd->type->base_name == "auto"))
+                t = infer_expr_type(init);
+            else if (init && t == VType::Int) {
+                VType it = infer_expr_type(init);
+                if (it == VType::Str || it == VType::Float ||
+                    it == VType::Object || it == VType::List ||
+                    it == VType::Dict || it == VType::UInt ||
+                    it == VType::Set || it == VType::UndSet ||
+                    it == VType::Bin)
+                    t = it;
+            }
+            top_level_types_[vd->names[i].first] = t;
+        }
+    }
+
+    // Pass 1: parameter types + explicit returns.
+    for (auto& st : prog_.stmts) {
+        if (st->kind != StmtKind::FunctionDef) continue;
+        auto* fd = static_cast<const FunctionDefStmt*>(st.get());
+        fn_defs_[fd->name] = fd;
+        std::vector<VType> pts;
+        std::vector<bool> unknown;
+        std::vector<std::vector<VType>> pparams;
+        for (auto& p : fd->params) {
+            if (p->type) {
+                pts.push_back(type_from_name(p->type->base_name));
+                unknown.push_back(false);
+                std::vector<VType> inner;
+                for (auto& tp : p->type->params)
+                    inner.push_back(type_from_name(tp->base_name));
+                pparams.push_back(std::move(inner));
+            } else {
+                pts.push_back(param_type(*p));
+                unknown.push_back(!p->is_vararg);
+                pparams.push_back({});
+            }
+        }
+        fn_param_types_[fd->name] = pts;
+        fn_param_unknown_[fd->name] = unknown;
+        fn_param_elem_params_[fd->name] = std::move(pparams);
+        if (fd->ret_type_spec) {
+            std::vector<VType> rparams;
+            for (auto& tp : fd->ret_type_spec->params)
+                rparams.push_back(type_from_name(tp->base_name));
+            fn_ret_elem_params_[fd->name] = std::move(rparams);
+        }
+        VType rt;
+        if (fd->ret_type.empty() || fd->ret_type == "auto") {
+            scan_fn_ = fd;
+            rt = infer_fn_ret(fd);
+            scan_fn_ = nullptr;
+        } else {
+            rt = type_from_name(fd->ret_type);
+        }
+        fn_ret_map_[fd->name] = rt;
+    }
+    // Pass 2/3: propagate parameter types through nested calls and recompute
+    // returns until stable (a few rounds cover chains like f -> g -> "str").
+    for (int round = 0; round < 4; ++round) {
+        for (auto& st : prog_.stmts) {
+            if (st->kind == StmtKind::FunctionDef) {
+                auto* fd = static_cast<const FunctionDefStmt*>(st.get());
+                scan_fn_ = fd;
+                for (auto& body : fd->body->stmts) scan_calls_in_stmt(body.get());
+                scan_fn_ = nullptr;
+            } else {
+                scan_calls_in_stmt(st.get());
+            }
+        }
+        for (auto& st : prog_.stmts) {
+            if (st->kind != StmtKind::FunctionDef) continue;
+            auto* fd = static_cast<const FunctionDefStmt*>(st.get());
+            if (fd->ret_type.empty() || fd->ret_type == "auto") {
+                scan_fn_ = fd;
+                fn_ret_map_[fd->name] = infer_fn_ret(fd);
+                scan_fn_ = nullptr;
+            }
+        }
+    }
+
+    // Create declarations up front so forward calls and calls to modules that
+    // are emitted later in the merged program have a valid callee.
+    for (auto& st : prog_.stmts) {
+        if (st->kind != StmtKind::FunctionDef) continue;
+        auto* fd = static_cast<const FunctionDefStmt*>(st.get());
+        if (mod_->getFunction(fd->name)) continue;
+        std::vector<llvm::Type*> llvmParams{B->getPtrTy()};
+        for (VType t : fn_param_types_[fd->name])
+            llvmParams.push_back(llvm_type(t));
+        VType rt = fn_ret_map_[fd->name];
+        llvm::FunctionType* ft =
+            llvm::FunctionType::get(llvm_type(rt), llvmParams, false);
+        llvm::Function::Create(ft, llvm::Function::ExternalLinkage, fd->name,
+                               mod_);
+    }
 }
 
 std::vector<std::string> Gen::ident_candidates() const {
@@ -4654,10 +7762,43 @@ std::vector<std::string> Gen::ident_candidates() const {
 
 // 输出一个值到 stdout
 void Gen::emit_any(LVal v) {
+    if (v.deleted_dynamic) {
+        llvm::Function* F = cur_bb()->getParent();
+        auto* deletedBB =
+            llvm::BasicBlock::Create(B->getContext(), "print.deleted", F);
+        auto* liveBB =
+            llvm::BasicBlock::Create(B->getContext(), "print.live", F);
+        auto* endBB =
+            llvm::BasicBlock::Create(B->getContext(), "print.end", F);
+        B->CreateCondBr(v.deleted_dynamic, deletedBB, liveBB);
+        B->SetInsertPoint(deletedBB);
+        llvm::Value* none = B->CreateCall(
+            llvm::cast<llvm::Function>(decl_vor(
+                "vor_str_from_cstr", VType::Str, {VType::Str})),
+            {B->CreateGlobalString("None", "deleted_none")});
+        B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                          "vor_print_str", VType::Void, {VType::Str})),
+                      {none});
+        B->CreateBr(endBB);
+        B->SetInsertPoint(liveBB);
+        emit_any_live(v);
+        B->CreateBr(endBB);
+        B->SetInsertPoint(endBB);
+        return;
+    }
+    emit_any_live(v);
+}
+
+void Gen::emit_any_live(LVal v) {
     switch (v.type) {
         case VType::Int:
             B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                               "vor_print_i64", VType::Void, {VType::Int})),
+                          {v.val});
+            break;
+        case VType::UInt:
+            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                              "vor_print_u64", VType::Void, {VType::UInt})),
                           {v.val});
             break;
         case VType::Float:
@@ -4670,7 +7811,26 @@ void Gen::emit_any(LVal v) {
                               "vor_print_bool", VType::Void, {VType::Int})),
                           {B->CreateZExt(v.val, B->getInt64Ty())});
             break;
+        case VType::Char:
+        case VType::Unichar: {
+            llvm::Value* fn = decl_vor(
+                v.type == VType::Char ? "vor_print_char"
+                                      : "vor_print_unichar",
+                VType::Void, {VType::Int});
+            B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val});
+            break;
+        }
         case VType::Str:
+            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                              "vor_print_str", VType::Void, {VType::Str})),
+                          {v.val});
+            break;
+        case VType::Bin:
+            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                              "vor_print_bin", VType::Void, {VType::Bin})),
+                          {v.val});
+            break;
+        case VType::Json:
             B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                               "vor_print_str", VType::Void, {VType::Str})),
                           {v.val});
@@ -4680,7 +7840,67 @@ void Gen::emit_any(LVal v) {
                               "vor_print_str", VType::Void, {VType::Str})),
                           {v.val});
             break;
+        case VType::Optional:
+            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                              "vor_optional_print", VType::Void,
+                              {VType::Optional})),
+                          {v.val});
+            break;
         case VType::List:
+        case VType::StrList:
+        case VType::Stack:
+        case VType::Queue:
+            if (v.elem_type == VType::Pair) {
+                auto code = [](VType t) -> int {
+                    return t == VType::Str ? 1 : (t == VType::Float ? 2 : 0);
+                };
+                int ft = v.elem_params.size() > 0 ? code(v.elem_params[0]) : 0;
+                int st = v.elem_params.size() > 1 ? code(v.elem_params[1]) : 0;
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_print_pair_list", VType::Void,
+                        {VType::List, VType::Int, VType::Int})),
+                    {v.val, B->getInt64(ft), B->getInt64(st)});
+                break;
+            }
+            if (v.elem_type == VType::Tuple) {
+                long long mask = 0;
+                for (size_t j = 0; j < v.elem_params.size() && j < 30; ++j) {
+                    int code = v.elem_params[j] == VType::Str
+                                   ? 1
+                                   : (v.elem_params[j] == VType::Float ? 2 : 0);
+                    mask |= ((long long)code) << (2 * j);
+                }
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_print_tuple_list", VType::Void,
+                        {VType::List, VType::Int, VType::Int})),
+                    {v.val, B->getInt64(mask),
+                     B->getInt64((int)v.elem_params.size())});
+                break;
+            }
+            if (v.type == VType::StrList || v.elem_type == VType::Str) {
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_print_str_list", VType::Void,
+                                  {VType::List})),
+                              {v.val});
+                break;
+            }
+            if (v.elem_type == VType::Char ||
+                v.elem_type == VType::Unichar) {
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_print_char_list", VType::Void,
+                                  {VType::List})),
+                              {v.val});
+                break;
+            }
+            if (v.elem_type == VType::Float) {
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_print_float_list", VType::Void,
+                                  {VType::List})),
+                              {v.val});
+                break;
+            }
             B->CreateCall(
                 llvm::cast<llvm::Function>(
                     decl_vor("vor_print_int_list", VType::Void, {VType::List})),
@@ -4692,21 +7912,52 @@ void Gen::emit_any(LVal v) {
                           {v.val});
             break;
         case VType::Set:
+        case VType::UndSet:
             B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                               "vor_print_set", VType::Void, {VType::Set})),
                           {v.val});
             break;
-        case VType::Pair:
-            B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                              "vor_print_pair", VType::Void, {VType::Pair})),
-                          {v.val});
+        case VType::Pair: {
+            llvm::Value* fn = decl_vor(
+                "vor_print_pair_typed", VType::Void,
+                {VType::Pair, VType::Int, VType::Int});
+            auto code = [](VType t) -> int {
+                return t == VType::Str ? 1 : (t == VType::Float ? 2 : 0);
+            };
+            int ft = v.elem_params.size() > 0 ? code(v.elem_params[0]) : 0;
+            int st = v.elem_params.size() > 1 ? code(v.elem_params[1]) : 0;
+            B->CreateCall(llvm::cast<llvm::Function>(fn),
+                          {v.val, B->getInt64(ft), B->getInt64(st)});
             break;
+        }
         case VType::Tuple:
             B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                               "vor_print_tuple", VType::Void, {VType::Tuple})),
                           {v.val});
             break;
         case VType::Void:
+            // Void calls print as None in the interpreter.
+            {
+                llvm::Value* none = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_from_cstr", VType::Str, {VType::Str})),
+                    {B->CreateGlobalString("None", "none_print")});
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_print_str", VType::Void, {VType::Str})),
+                              {none});
+            }
+            break;
+        case VType::None:
+            {
+                llvm::Value* none = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_from_cstr", VType::Str, {VType::Str})),
+                    {B->CreateGlobalString("None", "none_value")});
+                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
+                                  "vor_print_str", VType::Void, {VType::Str})),
+                              {none});
+            }
+            break;
         default:
             break;
     }
@@ -4715,14 +7966,164 @@ void Gen::emit_any(LVal v) {
 llvm::Value* Gen::to_i64(LVal v) {
     switch (v.type) {
         case VType::Int:
+        case VType::UInt:
+            return v.val;
+        case VType::Char:
+        case VType::Unichar:
             return v.val;
         case VType::Bool:
             return B->CreateZExt(v.val, B->getInt64Ty());
         case VType::Float:
             return B->CreateBitCast(v.val, B->getInt64Ty());
+        case VType::Optional: {
+            llvm::Value* fn = decl_vor("vor_optional_get", VType::Int,
+                                       {VType::Optional});
+            return B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val});
+        }
         default:
+            if (v.val && v.val->getType()->isPointerTy())
+                return B->CreatePtrToInt(v.val, B->getInt64Ty(), "v.p2i");
             return v.val;
     }
+}
+
+llvm::Value* Gen::gen_truthiness(const LVal& v) {
+    if (!v.val) return B->getFalse();
+    switch (v.type) {
+        case VType::Void:
+        case VType::None:
+            return B->getFalse();
+        case VType::Bool:
+            return v.val;
+        case VType::Int:
+        case VType::UInt:
+            return B->CreateICmpNE(v.val, B->getInt64(0));
+        case VType::Char:
+        case VType::Unichar:
+            return B->CreateICmpNE(v.val, B->getInt64(0));
+        case VType::Ref:
+            return B->CreateIsNotNull(v.val);
+        case VType::Optional:
+            return B->CreateIsNotNull(v.val);
+        case VType::Float:
+            // Match the interpreter: NaN is true because NaN != 0.0.
+            return B->CreateFCmpUNE(
+                v.val, llvm::ConstantFP::get(B->getDoubleTy(), 0.0));
+        case VType::Str:
+            return B->CreateICmpNE(
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_str_len", VType::Int, {VType::Str})),
+                    {v.val}),
+                B->getInt64(0));
+        case VType::ExtFloat: {
+            llvm::Value* fn = decl_vor("vor_ext_to_f64", VType::Float,
+                                       {VType::ExtFloat});
+            llvm::Value* d = B->CreateCall(
+                llvm::cast<llvm::Function>(fn), {v.val}, "ext.truth");
+            return B->CreateFCmpUNE(
+                d, llvm::ConstantFP::get(B->getDoubleTy(), 0.0));
+        }
+        case VType::List:
+        case VType::StrList:
+        case VType::StrListList:
+        case VType::Bin:
+        case VType::Set:
+        case VType::UndSet:
+        case VType::Stack:
+        case VType::Queue:
+            return B->CreateICmpNE(
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_list_len", VType::Int, {VType::List})),
+                    {v.val}),
+                B->getInt64(0));
+        case VType::Dict:
+            return B->CreateICmpNE(
+                B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        "vor_dict_len", VType::Int, {VType::Dict})),
+                    {v.val}),
+                B->getInt64(0));
+        case VType::Tuple:
+        case VType::Pair:
+        case VType::Object:
+        case VType::Closure:
+            return B->CreateIsNotNull(v.val);
+    }
+    return B->getTrue();
+}
+
+llvm::Value* Gen::gen_i64_compound(const std::string& op, llvm::Value* old,
+                                   llvm::Value* rhs, const std::string& tag) {
+    if (op == "+=") return B->CreateAdd(old, rhs, tag + ".add");
+    if (op == "-=") return B->CreateSub(old, rhs, tag + ".sub");
+    if (op == "*=") return B->CreateMul(old, rhs, tag + ".mul");
+    if (op == "/=") {
+        // Native object/container slots are i64; "/" still performs a floating
+        // division before the result is stored back into that integer slot.
+        llvm::Value* of = B->CreateSIToFP(old, B->getDoubleTy());
+        llvm::Value* rf = B->CreateSIToFP(rhs, B->getDoubleTy());
+        llvm::Value* div = B->CreateFDiv(of, rf, tag + ".fdiv");
+        return B->CreateFPToSI(div, B->getInt64Ty(), tag + ".div");
+    }
+    if (op == "//=") {
+        llvm::Function* fn = llvm::cast<llvm::Function>(decl_vor(
+            "vor_floordiv_i64", VType::Int, {VType::Int, VType::Int}));
+        return B->CreateCall(fn, {old, rhs}, tag + ".floordiv");
+    }
+    if (op == "%=") {
+        llvm::Function* fn = llvm::cast<llvm::Function>(decl_vor(
+            "vor_mod_i64", VType::Int, {VType::Int, VType::Int}));
+        return B->CreateCall(fn, {old, rhs}, tag + ".mod");
+    }
+    if (op == "**=") {
+        llvm::Value* of = B->CreateSIToFP(old, B->getDoubleTy());
+        llvm::Value* rf = B->CreateSIToFP(rhs, B->getDoubleTy());
+        llvm::Function* fn = llvm::cast<llvm::Function>(
+            decl_vor("vor_pow", VType::Float, {VType::Float, VType::Float}));
+        llvm::Value* pw = B->CreateCall(fn, {of, rf}, tag + ".pow");
+        return B->CreateFPToSI(pw, B->getInt64Ty(), tag + ".powi");
+    }
+    if (op == "&=") return B->CreateAnd(old, rhs, tag + ".and");
+    if (op == "|=") return B->CreateOr(old, rhs, tag + ".or");
+    if (op == "^=") return B->CreateXor(old, rhs, tag + ".xor");
+    if (op == "<<=") return B->CreateShl(old, rhs, tag + ".shl");
+    if (op == ">>=") return B->CreateLShr(old, rhs, tag + ".shr");
+    return rhs;
+}
+
+llvm::Value* Gen::to_str_value(LVal v) {
+    if (v.type == VType::Str || v.type == VType::ExtFloat) return v.val;
+    if (v.type == VType::Int) {
+        llvm::Function* fn = llvm::cast<llvm::Function>(
+            decl_vor("vor_i64_to_str", VType::Str, {VType::Int}));
+        return B->CreateCall(fn, {v.val});
+    }
+    if (v.type == VType::Float) {
+        llvm::Function* fn = llvm::cast<llvm::Function>(
+            decl_vor("vor_double_to_str", VType::Str, {VType::Float}));
+        return B->CreateCall(fn, {v.val});
+    }
+    if (v.type == VType::Char || v.type == VType::Unichar) {
+        llvm::Function* fn = llvm::cast<llvm::Function>(decl_vor(
+            v.type == VType::Char ? "vor_char_to_str" : "vor_unichar_to_str",
+            VType::Str, {VType::Int}));
+        return B->CreateCall(fn, {v.val});
+    }
+    if (v.type == VType::Bool) {
+        llvm::Value* tstr = B->CreateGlobalString("true", "bstr");
+        llvm::Value* fstr = B->CreateGlobalString("false", "bstr");
+        llvm::Value* sel = B->CreateSelect(v.val, tstr, fstr);
+        llvm::Function* fn = llvm::cast<llvm::Function>(
+            decl_vor("vor_str_from_cstr", VType::Str, {VType::Str}));
+        return B->CreateCall(fn, {sel});
+    }
+    // Containers and other pointer values have no stable scalar text form
+    // in the native ABI yet; use an empty string instead of invalid IR.
+    llvm::Function* fn = llvm::cast<llvm::Function>(
+        decl_vor("vor_str_from_cstr", VType::Str, {VType::Str}));
+    return B->CreateCall(fn, {B->CreateGlobalString("", "estr")});
 }
 
 // ==================== 语句 ====================
@@ -4770,6 +8171,8 @@ void Gen::gen_return(const ReturnStmt* s) {
                 v.val = B->CreatePtrToInt(v.val, B->getInt64Ty());
             else if (rt == VType::Object)
                 v.val = B->CreateBitCast(v.val, B->getPtrTy());
+            else if (rt == VType::Str && v.type != VType::Str)
+                v.val = to_str_value(v);
             v.type = rt;
         }
     }
@@ -4781,10 +8184,18 @@ void Gen::gen_return(const ReturnStmt* s) {
 // 闭包结构 [0]=函数指针,[i+1]=第 i 个捕获变量的槽地址。lambda 函数第 0
 // 参为闭包指针， 捕获变量经闭包槽地址读写，与解释器"环境链实时取值"语义一致。
 LVal Gen::gen_lambda(const LambdaExpr* le) {
+    // Defaults are evaluated at lambda creation, matching function registration.
+    for (auto& p : le->params)
+        if (p->default_value) (void)gen_expr(p->default_value.get());
     // 1) 收集捕获候选（当前可见、具槽、非闭包、非 lambda 参数）
     std::vector<std::string> cap_names;
     std::vector<VType> cap_types;
     std::vector<llvm::Value*> cap_slots;
+    std::vector<VType> cap_ref_pointees;
+    std::vector<std::vector<VType>> cap_ref_chains;
+    std::vector<bool> cap_const;
+    std::vector<bool> cap_ref_const;
+    std::vector<llvm::Value*> cap_live;
     {
         std::set<std::string> params;
         for (auto& p : le->params) params.insert(p->name);
@@ -4800,31 +8211,91 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
                 cap_names.push_back(nm);
                 cap_types.push_back(lv.type);
                 cap_slots.push_back(lv.slot);
+                cap_ref_pointees.push_back(lv.ref_pointee);
+                cap_ref_chains.push_back(lv.ref_chain);
+                cap_const.push_back(lv.is_const);
+                cap_ref_const.push_back(lv.ref_const);
+                cap_live.push_back(ensure_live_flag(nm, lv));
             }
         }
     }
     size_t nc = cap_names.size();
 
-    // 2) 匿名函数原型：i64 __lamN(ptr closure, <params...>)
+    // 2) Anonymous function prototype with inferred return type.
     std::string fname = "__lam" + std::to_string(lam_seq_++);
     std::vector<llvm::Type*> argT;
-    argT.push_back(B->getPtrTy());  // 闭包指针
+    argT.push_back(B->getPtrTy());  // closure pointer
     std::vector<VType> ptypes;
     for (auto& p : le->params) {
-        VType t = VType::Int;
-        if (p->type) {
-            if (p->type->base_name == "float")
-                t = VType::Float;
-            else if (p->type->base_name == "bool")
-                t = VType::Bool;
-            else if (p->type->base_name == "str")
-                t = VType::Str;
-        }
+        VType t = param_type(*p);
         argT.push_back(llvm_type(t));
         ptypes.push_back(t);
     }
+    VType retType = VType::Int;
+    fn_ret_map_[fname] = retType;
+    // Infer untyped lambda parameters from string concatenation as well as
+    // literal defaults. This mirrors the named-function scan for `"x" + p`.
+    for (size_t pi = 0; pi < le->params.size(); ++pi) {
+        if (le->params[pi]->type) continue;
+        bool seesString = false;
+        std::function<void(const Expr*)> scan = [&](const Expr* ex) {
+            if (!ex || seesString) return;
+            if (ex->kind == ExprKind::BinaryOp) {
+                auto* b = static_cast<const BinaryOpExpr*>(ex);
+                auto touches = [&](const Expr* x) {
+                    if (x->kind != ExprKind::Identifier) return false;
+                    return static_cast<const IdentifierExpr*>(x)->name ==
+                           le->params[pi]->name;
+                };
+                if (b->op == "+" &&
+                    ((touches(b->left.get()) &&
+                      infer_expr_type(b->right.get()) == VType::Str) ||
+                     (touches(b->right.get()) &&
+                      infer_expr_type(b->left.get()) == VType::Str))) {
+                    seesString = true;
+                    return;
+                }
+                scan(b->left.get());
+                scan(b->right.get());
+            } else if (ex->kind == ExprKind::Call) {
+                auto* c = static_cast<const CallExpr*>(ex);
+                for (const auto& a : c->args) scan(a.get());
+            } else if (ex->kind == ExprKind::UnaryOp) {
+                scan(static_cast<const UnaryOpExpr*>(ex)->operand.get());
+            }
+        };
+        for (const auto& st : le->body) {
+            if (st->kind == StmtKind::Return)
+                scan(static_cast<const ReturnStmt*>(st.get())->value.get());
+            else if (st->kind == StmtKind::ExprStmt)
+                scan(static_cast<const ExprStmt*>(st.get())->expr.get());
+            if (seesString) break;
+        }
+        if (seesString) ptypes[pi] = VType::Str;
+    }
+    if (auto hints = lambda_param_hints_.find(le);
+        hints != lambda_param_hints_.end()) {
+        for (size_t pi = 0; pi < ptypes.size() && pi < hints->second.size();
+             ++pi) {
+            if (!le->params[pi]->type && hints->second[pi] != VType::Void)
+                ptypes[pi] = hints->second[pi];
+        }
+    }
+    lambda_param_types_[le] = ptypes;
+    {
+        scopes_.emplace_back();
+        for (size_t i = 0; i < le->params.size(); ++i)
+            scopes_.back()[le->params[i]->name] = LVal{ptypes[i], nullptr};
+        retType = infer_block_ret(le->body);
+        scopes_.pop_back();
+    }
+    lambda_ret_types_[le] = retType;
+    fn_ret_map_[fname] = retType;
+    argT.clear();
+    argT.push_back(B->getPtrTy());
+    for (VType t : ptypes) argT.push_back(llvm_type(t));
     llvm::FunctionType* FT =
-        llvm::FunctionType::get(llvm_type(VType::Int), argT, false);
+        llvm::FunctionType::get(llvm_type(retType), argT, false);
     llvm::Function* fn = llvm::Function::Create(
         FT, llvm::Function::InternalLinkage, fname, mod_);
 
@@ -4841,8 +8312,11 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
         B->SetInsertPoint(entry);
         llvm::DISubprogram* saved_sp = cur_sp_;
         unsigned saved_dbg_line = dbg_line_;
+        VType saved_fn_ret = fn_ret_;
+        fn_ret_ = retType;
         if (debug_on()) dbg_begin_func(fn, fname.c_str());
         scopes_.emplace_back();
+        function_scope_indices_.push_back(scopes_.size() - 1);
         bool saved_toplevel = top_level_;
         top_level_ = false;
 
@@ -4850,15 +8324,27 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
         closPtr->setName("$closure");
         llvm::Value* clI64 = B->CreateBitCast(
             closPtr, B->getInt64Ty()->getPointerTo(), "cl.bits");
-        // 捕获变量绑定：闭包槽[j+1] 存槽地址，据此实时读写
+        // 捕获变量绑定：[j+1] 为槽地址，[nc+j+1] 为共享存活标志。
         for (size_t j = 0; j < nc; ++j) {
             llvm::Value* elem = B->CreateGEP(B->getInt64Ty(), clI64,
                                              B->getInt64((long long)(j + 1)));
             llvm::Value* raw = B->CreateLoad(B->getInt64Ty(), elem);
             llvm::Value* slot = B->CreateIntToPtr(raw, B->getPtrTy());
-            scopes_.back()[cap_names[j]] =
-                LVal{cap_types[j], B->CreateLoad(llvm_type(cap_types[j]), slot),
-                     slot};
+            llvm::Value* liveElem = B->CreateGEP(
+                B->getInt64Ty(), clI64,
+                B->getInt64((long long)(nc + j + 1)));
+            llvm::Value* liveRaw =
+                B->CreateLoad(B->getInt64Ty(), liveElem);
+            llvm::Value* live =
+                B->CreateIntToPtr(liveRaw, B->getPtrTy());
+            LVal captured{cap_types[j],
+                           B->CreateLoad(llvm_type(cap_types[j]), slot), slot,
+                           cap_ref_pointees[j]};
+            captured.ref_chain = cap_ref_chains[j];
+            captured.is_const = cap_const[j];
+            captured.ref_const = cap_ref_const[j];
+            captured.live_slot = liveRaw == nullptr ? nullptr : live;
+            scopes_.back()[cap_names[j]] = captured;
         }
         // 参数绑定
         for (size_t i = 0; i < le->params.size(); ++i) {
@@ -4875,21 +8361,27 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
             if (block_has_term(B->GetInsertBlock())) break;
             gen_stmt(st.get());
         }
-        if (!block_has_term(B->GetInsertBlock())) B->CreateRet(B->getInt64(0));
+        if (!block_has_term(B->GetInsertBlock())) {
+            if (retType == VType::Void || retType == VType::None)
+                B->CreateRet(llvm::Constant::getNullValue(B->getInt64Ty()));
+            else
+                B->CreateRet(llvm::Constant::getNullValue(llvm_type(retType)));
+        }
         scopes_.pop_back();
+        function_scope_indices_.pop_back();
         cur_sp_ = saved_sp;
         dbg_line_ = saved_dbg_line;
         top_level_ = saved_toplevel;
         cur_fn_ = saved;
-        fn_ret_ = VType::Int;
+        fn_ret_ = saved_fn_ret;
     }
 
-    // 3) 构造闭包值：vor_closure_new(n) 分配 (n+1) 个 i64，[0]=fn
-    // 指针，[i+1]=槽地址
+    // 3) Construct closure value: [0] = function pointer, [i+1] = slot address.
     llvm::Value* alloc =
         B->CreateCall(llvm::cast<llvm::Function>(declare_runtime(
-                          "vor_closure_new", B->getPtrTy(), {B->getInt64Ty()})),
-                      {B->getInt64((long long)nc)});
+                          "vor_closure_new", B->getPtrTy(),
+                          {B->getInt64Ty()})),
+                      {B->getInt64((long long)(nc * 2))});
     llvm::Value* cl =
         B->CreateBitCast(alloc, B->getInt64Ty()->getPointerTo(), "cl");
     B->CreateStore(B->CreatePtrToInt(fn, B->getInt64Ty()),
@@ -4898,8 +8390,122 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
         B->CreateStore(
             B->CreatePtrToInt(cap_slots[j], B->getInt64Ty()),
             B->CreateGEP(B->getInt64Ty(), cl, B->getInt64((long long)(j + 1))));
+        llvm::Value* live = cap_live[j]
+                                ? cap_live[j]
+                                : llvm::ConstantPointerNull::get(B->getPtrTy());
+        B->CreateStore(
+            B->CreatePtrToInt(live, B->getInt64Ty()),
+            B->CreateGEP(B->getInt64Ty(), cl,
+                         B->getInt64((long long)(nc + j + 1))));
     }
     return {VType::Closure, alloc};
+}
+
+void Gen::gen_const_decl(const ConstDeclStmt* cd) {
+    if (!cd->value)
+        throw std::runtime_error("const variable '" + cd->name +
+                                 "' requires an initializer");
+    LVal sv = gen_expr(cd->value.get());
+    VType t = sv.type;
+    if (cd->type) {
+        VType declared = type_from_name(cd->type->base_name);
+        if (declared != VType::Int || cd->type->base_name == "int")
+            t = declared;
+    }
+    llvm::Value* store = sv.val;
+    if (t == VType::Float && sv.type != VType::Float)
+        store = B->CreateSIToFP(to_i64(sv), B->getDoubleTy());
+    else if (t == VType::Bool && sv.type != VType::Bool)
+        store = B->CreateICmpNE(to_i64(sv), B->getInt64(0));
+    else if (t == VType::Int && sv.type == VType::Float)
+        store = B->CreateFPToSI(sv.val, B->getInt64Ty());
+    else if (t == VType::Str && sv.type != VType::Str)
+        store = to_vstr(sv);
+
+    llvm::Value* slot = nullptr;
+    if (top_level_) {
+        auto* gv = new llvm::GlobalVariable(
+            *mod_, llvm_type(t), false, llvm::GlobalValue::InternalLinkage,
+            llvm::Constant::getNullValue(llvm_type(t)), "g_const_" + cd->name);
+        B->CreateStore(store, gv);
+        slot = gv;
+    } else {
+        slot = make_alloca(t, cur_bb()->getParent(), cd->name.c_str());
+        B->CreateStore(store, slot);
+    }
+    LVal out{t, B->CreateLoad(llvm_type(t), slot), slot};
+    out.is_const = true;
+    out.elem_type = sv.elem_type;
+    out.elem_params = sv.elem_params;
+    if (t == VType::Object)
+        out.obj_class = cd->type ? cd->type->base_name : sv.obj_class;
+    scopes_.back()[cd->name] = out;
+    top_level_types_[cd->name] = t;
+}
+
+void Gen::gen_del(const DelStmt* ds) {
+    if (ds->delete_all) {
+        if (scopes_.empty()) return;
+        // Interpreted `del *` clears only the current environment. Removing
+        // compiler bindings makes subsequent reads and writes fail clearly.
+        for (auto& [name, value] : scopes_.back()) {
+            (void)name;
+            if (value.live_slot)
+                B->CreateStore(B->getFalse(), value.live_slot);
+        }
+        scopes_.back().clear();
+        if (top_level_)
+            for (const auto& [name, def] : fn_defs_) {
+                (void)def;
+                deleted_fns_.insert(name);
+            }
+        return;
+    }
+    for (const auto& target : ds->targets) {
+        if (target->kind == ExprKind::Identifier) {
+            const std::string& name =
+                static_cast<const IdentifierExpr*>(target.get())->name;
+            bool removed = false;
+            for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+                auto found = it->find(name);
+                if (found == it->end() || found->second.binding_deleted)
+                    continue;
+                found->second.binding_deleted = true;
+                if (found->second.live_slot)
+                    B->CreateStore(B->getFalse(), found->second.live_slot);
+                removed = true;
+                break;
+            }
+            if (!removed) {
+                if (fn_defs_.count(name)) {
+                    deleted_fns_.insert(name);
+                    removed = true;
+                }
+            }
+            if (!removed)
+                throw std::runtime_error("undefined variable '" + name +
+                                         "' in del");
+            continue;
+        }
+        if (target->kind == ExprKind::UnaryOp &&
+            static_cast<const UnaryOpExpr*>(target.get())->op == "~") {
+            const Expr* operand =
+                static_cast<const UnaryOpExpr*>(target.get())->operand.get();
+            LVal ref = gen_expr(operand);
+            if (ref.type != VType::Ref || ref.ref_pointee == VType::Void)
+                throw std::runtime_error("del ~ requires an address value");
+            if (ref.ref_const)
+                throw std::runtime_error(
+                    "cannot delete value through const address");
+            B->CreateStore(
+                llvm::Constant::getNullValue(llvm_type(ref.ref_pointee)),
+                ref.val);
+            if (ref.ref_deleted_slot)
+                B->CreateStore(B->getTrue(), ref.ref_deleted_slot);
+            continue;
+        }
+        throw std::runtime_error("del target must be a variable or '~address'");
+    }
 }
 
 void Gen::gen_stmt(const Stmt* s) {
@@ -4919,17 +8525,33 @@ void Gen::gen_stmt(const Stmt* s) {
             if (vd->type) {
                 if (vd->type->base_name == "float")
                     t = VType::Float;
+                else if (vd->type->base_name == "uint" ||
+                         vd->type->base_name == "ulong" ||
+                         vd->type->base_name == "ushort")
+                    t = VType::UInt;
                 else if (vd->type->base_name == "bool")
                     t = VType::Bool;
                 else if (vd->type->base_name == "str" ||
                          vd->type->base_name == "string")
                     t = VType::Str;
+                else if (vd->type->base_name == "bin")
+                    t = VType::Bin;
+                else if (vd->type->base_name == "char")
+                    t = VType::Char;
+                else if (vd->type->base_name == "unichar")
+                    t = VType::Unichar;
                 else if (vd->type->base_name == "list")
                     t = VType::List;
                 else if (vd->type->base_name == "dict")
                     t = VType::Dict;
                 else if (vd->type->base_name == "set")
                     t = VType::Set;
+                else if (vd->type->base_name == "undset")
+                    t = VType::UndSet;
+                else if (vd->type->base_name == "stack")
+                    t = VType::Stack;
+                else if (vd->type->base_name == "queue")
+                    t = VType::Queue;
                 else if (vd->type->base_name == "pair")
                     t = VType::Pair;
                 else if (vd->type->base_name == "tuple")
@@ -4941,36 +8563,183 @@ void Gen::gen_stmt(const Stmt* s) {
                 else
                     t = VType::Int;
             }
-            for (char sg : vd->sigils)
-                if (sg)
-                    throw std::runtime_error(
-                        "reference/address variable declarations ('~'/'@') are "
-                        "not "
-                        "supported by vtcc; run this script with the "
-                        "interpreter");
-            for (auto& [nm, init] : vd->names) {
-                LVal sv =
-                    init ? gen_expr(init.get())
-                         : LVal{t, llvm::Constant::getNullValue(llvm_type(t)),
-                                nullptr};
-                // 动态绑定：容器/字符串/实例按初值实际类型（list 声明等）；auto
-                // 完全按初值类型
+            for (size_t ni = 0; ni < vd->names.size(); ++ni) {
+                const std::string& nm = vd->names[ni].first;
+                const ExprPtr& init = vd->names[ni].second;
+                const char sg =
+                    ni < vd->sigils.size() ? vd->sigils[ni] : 0;
+
+                // Reference alias: the name denotes the exact same storage as
+                // the target. Aliases therefore chain and work across scopes
+                // without introducing a new slot.
+                if (sg == '~') {
+                    if (!init || init->kind != ExprKind::Identifier)
+                        throw std::runtime_error(
+                            "reference variable '" + nm +
+                            "' requires a variable initializer");
+                    const std::string& target =
+                        static_cast<const IdentifierExpr*>(init.get())->name;
+                    LVal tv;
+                    if (!lookup_var(target, tv) || !tv.slot)
+                        throw std::runtime_error("undefined variable '" +
+                                                 target +
+                                                 "' in reference alias '" + nm +
+                                                 "'");
+                    scopes_.back()[nm] = tv;
+                    continue;
+                }
+
+                LVal sv;
                 VType tEff = t;
-                if (is_auto)
-                    tEff = sv.type;
-                else if (init &&
-                         (sv.type == VType::List || sv.type == VType::Str ||
-                          sv.type == VType::Dict || sv.type == VType::StrList ||
-                          sv.type == VType::Set || sv.type == VType::Pair ||
-                          sv.type == VType::Tuple ||
-                          sv.type == VType::Closure ||
-                          sv.type == VType::Object))
-                    tEff = sv.type;
-                llvm::Value* store = sv.val;
-                if (tEff == VType::Bool && sv.type != VType::Bool)
-                    store = B->CreateICmpNE(sv.val, B->getInt64(0));
+                llvm::Value* store = nullptr;
+                VType refPointee = VType::Void;
+                std::vector<VType> refChain;
+                bool refConst = false;
+                llvm::Value* refDeleted = nullptr;
+
+                if (sg == '@') {
+                    // Address variable: a pointer-sized slot containing the
+                    // address of another variable. A bare identifier is
+                    // addressed directly, matching interpreter semantics.
+                    if (!init)
+                        throw std::runtime_error("address variable '" + nm +
+                                                 "' requires an initializer");
+                    if (init->kind == ExprKind::Identifier) {
+                        const std::string& target =
+                            static_cast<const IdentifierExpr*>(init.get())
+                                ->name;
+                        LVal tv;
+                        if (!lookup_var(target, tv) || !tv.slot)
+                            throw std::runtime_error(
+                                "undefined variable '" + target +
+                                "' in address variable '" + nm + "'");
+                        store = tv.slot;
+                        if (tv.type == VType::Ref) {
+                            refPointee = VType::Ref;
+                            refChain.push_back(VType::Ref);
+                            refChain.insert(refChain.end(),
+                                            tv.ref_chain.begin(),
+                                            tv.ref_chain.end());
+                            refConst = tv.ref_const;
+                        } else {
+                            refPointee = tv.type;
+                            refChain.push_back(tv.type);
+                            refConst = tv.is_const;
+                        }
+                        refDeleted = ensure_deleted_flag(target, tv);
+                    } else {
+                        sv = gen_expr(init.get());
+                        if (sv.type != VType::Ref || !sv.val ||
+                            sv.ref_pointee == VType::Void)
+                            throw std::runtime_error(
+                                "address variable '" + nm +
+                                "' requires a variable or memory address");
+                        store = sv.val;
+                        refPointee = sv.ref_pointee;
+                        refChain = sv.ref_chain;
+                        refConst = sv.ref_const;
+                        refDeleted = sv.ref_deleted_slot;
+                    }
+                    tEff = VType::Ref;
+                } else {
+                    sv = init ? gen_expr(init.get())
+                              : LVal{t, llvm::Constant::getNullValue(
+                                            llvm_type(t)),
+                                     nullptr};
+                    // `dict d = [(k, v), ...]` — convert the pair list at
+                    // declaration time instead of binding the list directly.
+                    if (init && t == VType::Dict && sv.type == VType::List) {
+                        if (sv.elem_type != VType::Pair &&
+                            sv.elem_type != VType::Tuple)
+                            throw std::runtime_error(
+                                "dict initializer requires (key, value) "
+                                "pairs");
+                        VType kt = sv.elem_params.size() > 0
+                                       ? sv.elem_params[0]
+                                       : VType::Int;
+                        VType vt = sv.elem_params.size() > 1
+                                       ? sv.elem_params[1]
+                                       : VType::Int;
+                        if (kt == VType::Void) kt = VType::Int;
+                        if (vt == VType::Void) vt = VType::Int;
+                        llvm::Value* r = B->CreateCall(
+                            llvm::cast<llvm::Function>(decl_vor(
+                                "vor_dict_from_pairs", VType::Dict,
+                                {VType::List, VType::Int, VType::Int})),
+                            {sv.val, B->getInt64(kt == VType::Str ? 1 : 0),
+                             B->getInt64(vt == VType::Str ? 1 : 0)});
+                        sv = {VType::Dict, r};
+                        sv.elem_params = {kt, vt};
+                    }
+                    if (!init &&
+                        (t == VType::List || t == VType::StrList ||
+                         t == VType::Stack || t == VType::Queue ||
+                         t == VType::Set || t == VType::UndSet)) {
+                        llvm::Value* fn =
+                            decl_vor("vor_list_new", VType::List, {});
+                        sv = {t, B->CreateCall(
+                                     llvm::cast<llvm::Function>(fn), {})};
+                    } else if (!init && t == VType::Bin) {
+                        llvm::Value* fn =
+                            decl_vor("vor_bin_new", VType::Bin, {});
+                        sv = {VType::Bin,
+                              B->CreateCall(
+                                  llvm::cast<llvm::Function>(fn), {})};
+                    } else if (!init && t == VType::Dict) {
+                        llvm::Value* fn =
+                            decl_vor("vor_dict_new", VType::Dict, {});
+                        sv = {t, B->CreateCall(
+                                     llvm::cast<llvm::Function>(fn), {})};
+                    }
+                    // 动态绑定：容器/字符串/实例按初值实际类型（list
+                    // 声明等）；auto 完全按初值类型
+                    if (is_auto)
+                        tEff = sv.type;
+                    else if (init &&
+                             (sv.type == VType::List ||
+                              sv.type == VType::Str ||
+                              sv.type == VType::Bin ||
+                              sv.type == VType::Json ||
+                              sv.type == VType::Dict ||
+                              sv.type == VType::StrList ||
+                              sv.type == VType::Set ||
+                              sv.type == VType::UndSet ||
+                              sv.type == VType::Pair ||
+                              sv.type == VType::Tuple ||
+                              sv.type == VType::Closure ||
+                              sv.type == VType::Optional ||
+                              sv.type == VType::None ||
+                              sv.type == VType::Object ||
+                              // Integer declarations keep the initializer's
+                              // signedness, e.g. `uint b = 5` stays int while
+                              // `ulong c = ulong(-1)` stays uint.
+                              (((t == VType::Int || t == VType::UInt)) &&
+                               (sv.type == VType::Int ||
+                                sv.type == VType::UInt))))
+                        tEff = sv.type;
+                    store = sv.val;
+                    if (tEff == VType::Bool && sv.type != VType::Bool)
+                        store = B->CreateICmpNE(sv.val, B->getInt64(0));
+                }
+
                 llvm::Value* slot = nullptr;
-                if (top_level_) {
+                LVal previous;
+                bool had_previous = false;
+                if (auto pit = scopes_.back().find(nm);
+                    pit != scopes_.back().end()) {
+                    previous = pit->second;
+                    had_previous = true;
+                }
+                if (!store)
+                    store = llvm::Constant::getNullValue(llvm_type(tEff));
+                if (had_previous && previous.slot &&
+                    previous.type == tEff && sg != '@') {
+                    // Redefinition in the same environment updates the existing
+                    // storage, so closures that captured it observe the new
+                    // value (and revive after `del x; int x = ...`).
+                    slot = previous.slot;
+                    B->CreateStore(store, slot);
+                } else if (top_level_) {
                     // 顶层变量提升为模块全局，使函数可跨作用域访问
                     auto* gv = new llvm::GlobalVariable(
                         *mod_, llvm_type(tEff), false,
@@ -4995,9 +8764,56 @@ void Gen::gen_stmt(const Stmt* s) {
                     tdesc = type_desc_of_expr(init.get());
                 scopes_.back()[nm] =
                     LVal{tEff, B->CreateLoad(llvm_type(tEff), slot),
-                         slot, VType::Void,
-                         oc,   tdesc};
+                         slot, refPointee, oc, tdesc};
+                if (init && init->kind == ExprKind::Lambda)
+                    scopes_.back()[nm].lambda =
+                        static_cast<const LambdaExpr*>(init.get());
+                scopes_.back()[nm].ref_chain = std::move(refChain);
+                scopes_.back()[nm].ref_const = refConst;
+                scopes_.back()[nm].ref_deleted_slot = refDeleted;
+                if (had_previous && previous.live_slot) {
+                    scopes_.back()[nm].live_slot = previous.live_slot;
+                    B->CreateStore(B->getTrue(), previous.live_slot);
+                }
+                if (had_previous && previous.deleted_slot) {
+                    scopes_.back()[nm].deleted_slot = previous.deleted_slot;
+                    B->CreateStore(B->getFalse(), previous.deleted_slot);
+                }
+                scopes_.back()[nm].elem_params = sv.elem_params;
+                scopes_.back()[nm].elem_arg_types = sv.elem_arg_types;
+                // Preserve generic element types from explicit declarations
+                // such as pair<int, str> / tuple<int, str, float>.
+                if (vd->type && !vd->type->params.empty() &&
+                    (tEff == VType::Pair || tEff == VType::Tuple)) {
+                    std::vector<VType> declared;
+                    for (auto& tp : vd->type->params)
+                        declared.push_back(type_from_name(tp->base_name));
+                    scopes_.back()[nm].elem_params = std::move(declared);
+                }
+                if (tEff == VType::List || tEff == VType::StrList) {
+                    if (vd->type && !vd->type->params.empty()) {
+                        std::string et = vd->type->params[0]->base_name;
+                        if (et == "str" || et == "string")
+                            scopes_.back()[nm].elem_type = VType::Str;
+                        else if (et == "float")
+                            scopes_.back()[nm].elem_type = VType::Float;
+                        else if (et == "bool")
+                            scopes_.back()[nm].elem_type = VType::Bool;
+                        else
+                            scopes_.back()[nm].elem_type = VType::Int;
+                    } else if (sv.elem_type != VType::Void) {
+                        scopes_.back()[nm].elem_type = sv.elem_type;
+                    }
+                }
             }
+            break;
+        }
+        case StmtKind::ConstDecl: {
+            gen_const_decl(static_cast<const ConstDeclStmt*>(s));
+            break;
+        }
+        case StmtKind::Del: {
+            gen_del(static_cast<const DelStmt*>(s));
             break;
         }
         case StmtKind::ClassDecl: {
@@ -5029,9 +8845,12 @@ void Gen::gen_stmt(const Stmt* s) {
             llvm::BasicBlock* thenBB = mkBB("if.then");
             llvm::BasicBlock* nextBB = mkBB("if.next");
             LVal cond = gen_expr(ifs->cond.get());
-            B->CreateCondBr(cond.val, thenBB, nextBB);
+            B->CreateCondBr(gen_truthiness(cond), thenBB, nextBB);
             B->SetInsertPoint(thenBB);
-            for (auto& st : ifs->then_body->stmts) gen_stmt(st.get());
+            for (auto& st : ifs->then_body->stmts) {
+                if (block_has_term(cur_bb())) break;
+                gen_stmt(st.get());
+            }
             if (!block_has_term(cur_bb())) B->CreateBr(mergeBB);
             // elif 链：各自独立 cond->body 块，串在 next 上
             llvm::BasicBlock* cur = nextBB;
@@ -5040,16 +8859,22 @@ void Gen::gen_stmt(const Stmt* s) {
                 llvm::BasicBlock* eNext = mkBB("elif.next");
                 B->SetInsertPoint(cur);
                 LVal ec = gen_expr(el.cond.get());
-                B->CreateCondBr(ec.val, eThen, eNext);
+                B->CreateCondBr(gen_truthiness(ec), eThen, eNext);
                 B->SetInsertPoint(eThen);
-                for (auto& st : el.body->stmts) gen_stmt(st.get());
+                for (auto& st : el.body->stmts) {
+                    if (block_has_term(cur_bb())) break;
+                    gen_stmt(st.get());
+                }
                 if (!block_has_term(cur_bb())) B->CreateBr(mergeBB);
                 cur = eNext;
             }
             // else（或缺省）汇入 merge
             B->SetInsertPoint(cur);
             if (ifs->else_body) {
-                for (auto& st : ifs->else_body->stmts) gen_stmt(st.get());
+                for (auto& st : ifs->else_body->stmts) {
+                    if (block_has_term(cur_bb())) break;
+                    gen_stmt(st.get());
+                }
             }
             if (!block_has_term(cur_bb())) B->CreateBr(mergeBB);
             B->SetInsertPoint(mergeBB);
@@ -5068,11 +8893,18 @@ void Gen::gen_stmt(const Stmt* s) {
             B->CreateBr(condBB);
             B->SetInsertPoint(condBB);
             LVal cond = gen_expr(w->cond.get());
-            B->CreateCondBr(cond.val, bodyBB, endBB);
+            B->CreateCondBr(gen_truthiness(cond), bodyBB, endBB);
 
             B->SetInsertPoint(bodyBB);
-            for (auto& st : w->body->stmts) gen_stmt(st.get());
+            continue_blocks_.push_back(condBB);
+            break_blocks_.push_back(endBB);
+            for (auto& st : w->body->stmts) {
+                if (block_has_term(cur_bb())) break;
+                gen_stmt(st.get());
+            }
             if (!block_has_term(cur_bb())) B->CreateBr(condBB);
+            break_blocks_.pop_back();
+            continue_blocks_.pop_back();
 
             B->SetInsertPoint(endBB);
             break;
@@ -5083,10 +8915,14 @@ void Gen::gen_stmt(const Stmt* s) {
             LVal cont = gen_expr(fi->container.get());
             // 支持遍历 int list / set / tuple / int-key dict
             if (cont.type != VType::List && cont.type != VType::Dict &&
-                cont.type != VType::Set && cont.type != VType::Tuple &&
+                cont.type != VType::Set && cont.type != VType::UndSet &&
+                cont.type != VType::Tuple &&
                 cont.type != VType::StrList && cont.type != VType::StrListList)
                 break;
             const bool isDict = (cont.type == VType::Dict);
+            const bool dictStrKeys =
+                isDict && !cont.elem_params.empty() &&
+                cont.elem_params[0] == VType::Str;
             const bool isTuple = (cont.type == VType::Tuple);
             const bool isStrList = (cont.type == VType::StrList);
             const bool isStrListList = (cont.type == VType::StrListList);
@@ -5115,7 +8951,9 @@ void Gen::gen_stmt(const Stmt* s) {
             llvm::Value* len =
                 isDict
                     ? B->CreateCall(llvm::cast<llvm::Function>(
-                                        decl_vor("vor_dict_int_key_count",
+                                        decl_vor(dictStrKeys
+                                                     ? "vor_dict_str_key_count"
+                                                     : "vor_dict_int_key_count",
                                                  VType::Int, {VType::Dict})),
                                     {cont.val})
                     : (isTuple
@@ -5134,16 +8972,28 @@ void Gen::gen_stmt(const Stmt* s) {
             // 主题：把元素 bind 到 var（按容器元素类型选择 int/str）
             B->SetInsertPoint(bodyBB);
             const VType elType =
-                isStrList ? VType::Str
-                          : (isStrListList ? VType::StrList : VType::Int);
+                dictStrKeys
+                    ? VType::Str
+                    : (isStrList
+                    ? VType::Str
+                    : (isStrListList
+                           ? VType::StrList
+                           : (cont.type == VType::List &&
+                                              (cont.elem_type == VType::Pair ||
+                                               cont.elem_type == VType::Tuple)
+                                          ? cont.elem_type
+                                          : VType::Int)));
             llvm::AllocaInst* varSlot = make_alloca(elType, F, fi->var.c_str());
             llvm::Value* idxv = B->CreateLoad(B->getInt64Ty(), idxSlot);
             llvm::Value* elem;
             if (isDict)
-                elem = B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                         "vor_dict_int_key_at", VType::Int,
-                                         {VType::Dict, VType::Int})),
-                                     {cont.val, idxv});
+                elem = B->CreateCall(
+                    llvm::cast<llvm::Function>(decl_vor(
+                        dictStrKeys ? "vor_dict_str_key_at"
+                                    : "vor_dict_int_key_at",
+                        dictStrKeys ? VType::Str : VType::Int,
+                        {VType::Dict, VType::Int})),
+                    {cont.val, idxv});
             else if (isTuple)
                 elem = B->CreateCall(llvm::cast<llvm::Function>(
                                          decl_vor("vor_tuple_at", VType::Int,
@@ -5164,15 +9014,23 @@ void Gen::gen_stmt(const Stmt* s) {
                     llvm::cast<llvm::Function>(decl_vor(
                         "vor_list_get", VType::Int, {VType::List, VType::Int})),
                     {cont.val, idxv});
+            if (elType == VType::Pair || elType == VType::Tuple)
+                elem = B->CreateIntToPtr(elem, B->getPtrTy(), "for.complex");
             B->CreateStore(elem, varSlot);
             scopes_.emplace_back();
-            scopes_.back()[fi->var] = LVal{
+            LVal loop_val{
                 elType, B->CreateLoad(llvm_type(elType), varSlot), varSlot};
+            loop_val.elem_params = cont.elem_params;
+            scopes_.back()[fi->var] = loop_val;
+            continue_blocks_.push_back(updBB);
+            break_blocks_.push_back(endBB);
             for (auto& st : fi->body->stmts) {
                 if (block_has_term(B->GetInsertBlock())) break;
                 gen_stmt(st.get());
             }
             if (!block_has_term(cur_bb())) B->CreateBr(updBB);
+            break_blocks_.pop_back();
+            continue_blocks_.pop_back();
             scopes_.pop_back();
 
             B->SetInsertPoint(endBB);
@@ -5234,12 +9092,12 @@ void Gen::gen_stmt(const Stmt* s) {
                         B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                                           "vor_ex_type", VType::Str, {})),
                                       {});
-                    llvm::Value* cmp =
-                        B->CreateCall(llvm::cast<llvm::Function>(
-                                          decl_vor("vor_str_cmp", VType::Int,
-                                                   {VType::Str, VType::Str})),
-                                      {ty, vstr_const(tc->exception_type)});
-                    B->CreateCondBr(B->CreateICmpEQ(cmp, B->getInt64(0)),
+                    llvm::Value* cmp = B->CreateCall(
+                        llvm::cast<llvm::Function>(declare_runtime(
+                            "vor_str_cmp", B->getInt32Ty(),
+                            {B->getPtrTy(), B->getPtrTy()})),
+                        {ty, vstr_const(tc->exception_type)});
+                    B->CreateCondBr(B->CreateICmpEQ(cmp, B->getInt32(0)),
                                     bodyBB, mismatchBB);
                     B->SetInsertPoint(mismatchBB);
                     llvm::Value* ty2 =
@@ -5317,7 +9175,7 @@ void Gen::gen_stmt(const Stmt* s) {
             llvm::BasicBlock* failBB =
                 llvm::BasicBlock::Create(B->getContext(), "assert.fail", F);
             LVal cond = gen_expr(a->cond.get());
-            B->CreateCondBr(cond.val, passBB, failBB);
+            B->CreateCondBr(gen_truthiness(cond), passBB, failBB);
             // fail: throw "Assertion failed[: <msg>]"
             B->SetInsertPoint(failBB);
             // 内联 message->string 转换（与 gen_call 内 val_to_str
@@ -5442,8 +9300,9 @@ void Gen::gen_stmt(const Stmt* s) {
                     LVal pv = gen_expr(cs.pattern.get());
                     llvm::Value* cmp;
                     if (subj.type == VType::Str || pv.type == VType::Str) {
-                        llvm::Value* fn = decl_vor("vor_str_cmp", VType::Int,
-                                                   {VType::Str, VType::Str});
+                        llvm::Value* fn = llvm::cast<llvm::Function>(
+                            declare_runtime("vor_str_cmp", B->getInt32Ty(),
+                                            {B->getPtrTy(), B->getPtrTy()}));
                         llvm::Value* l =
                             subj.type == VType::Str
                                 ? subj.val
@@ -5462,7 +9321,7 @@ void Gen::gen_stmt(const Stmt* s) {
                                       {to_i64(pv)});
                         llvm::Value* c = B->CreateCall(
                             llvm::cast<llvm::Function>(fn), {l, r});
-                        cmp = B->CreateICmpEQ(c, B->getInt64(0));
+                        cmp = B->CreateICmpEQ(c, B->getInt32(0));
                     } else {
                         cmp = B->CreateICmpEQ(to_i64(subj), to_i64(pv));
                     }
@@ -5484,18 +9343,46 @@ void Gen::gen_stmt(const Stmt* s) {
         case StmtKind::Return:
             gen_return(static_cast<const ReturnStmt*>(s));
             break;
+        case StmtKind::GlobalDecl: {
+            auto* gd = static_cast<const GlobalDeclStmt*>(s);
+            auto& globals = scopes_.front();
+            for (const auto& name : gd->names) {
+                auto found = globals.find(name);
+                if (found == globals.end())
+                    throw std::runtime_error("undefined global variable '" +
+                                             name + "'");
+                // At module scope this is a no-op; inside a function it
+                // replaces a same-named local with the global storage.
+                if (scopes_.size() >= 2) {
+                    size_t target = function_scope_indices_.empty()
+                                        ? scopes_.size() - 1
+                                        : function_scope_indices_.back();
+                    scopes_[target][name] = found->second;
+                }
+            }
+            break;
+        }
         case StmtKind::FunctionDef: {
             auto* fd = static_cast<const FunctionDefStmt*>(s);
+            bool redefined_after_del = deleted_fns_.erase(fd->name) > 0;
+            // The interpreter evaluates defaults while registering the
+            // function, then evaluates an omitted default again at the call.
+            for (auto& p : fd->params)
+                if (p->default_value) (void)gen_expr(p->default_value.get());
             // 函数原型：返回类型默认
             // i64，参数按类型；首参数为闭包指针（供一等函数传参统一签名）
             std::vector<llvm::Type*> params;
             std::vector<VType> ptypes;
             params.push_back(B->getPtrTy());  // closure 参数（函数体内忽略）
             for (auto& p : fd->params) {
-                VType t = VType::Int;
-                if (p->type)
-                    t = type_from_name(
-                        p->type->base_name);  // class 名 -> Object
+                VType t = param_type(*p);
+                // Pre-registered inferred type wins for untyped parameters
+                // (e.g. a string argument observed at a call site).
+                auto pit = fn_param_types_.find(fd->name);
+                size_t idx = ptypes.size();
+                if (pit != fn_param_types_.end() && idx < pit->second.size() &&
+                    !p->type)
+                    t = pit->second[idx];
                 params.push_back(llvm_type(t));
                 ptypes.push_back(t);
             }
@@ -5511,14 +9398,27 @@ void Gen::gen_stmt(const Stmt* s) {
                     lv.obj_class = fd->params[k]->type->base_name;
                 scopes_.back()[fd->params[k]->name] = lv;
             }
-            VType rt = (fd->ret_type.empty() || fd->ret_type == "auto")
-                           ? infer_fn_ret(fd)
-                           : type_from_name(fd->ret_type);
+            VType rt;
+            if (auto rit = fn_ret_map_.find(fd->name); rit != fn_ret_map_.end())
+                rt = rit->second;  // pre-registered (call-site aware) signature
+            else
+                rt = (fd->ret_type.empty() || fd->ret_type == "auto")
+                         ? infer_fn_ret(fd)
+                         : type_from_name(fd->ret_type);
             scopes_.pop_back();
             fn_ret_map_[fd->name] = rt;
             FT = llvm::FunctionType::get(llvm_type(rt), params, false);
-            llvm::Function* fn = llvm::Function::Create(
-                FT, llvm::Function::ExternalLinkage, fd->name, mod_);
+            llvm::Function* fn = mod_->getFunction(fd->name);
+            if (fn && redefined_after_del) {
+                // Keep the old body alive for references already emitted, but
+                // make the source-level name resolve to the new definition.
+                fn->setName(fd->name + ".deleted." +
+                            std::to_string(lam_seq_++));
+                fn = nullptr;
+            }
+            if (!fn)
+                fn = llvm::Function::Create(FT, llvm::Function::ExternalLinkage,
+                                            fd->name, mod_);
 
             // 失败：无法递归生成已存在（首次）。设入口不做，此处仅声明。
             // LLVM 需要函数体在此生成；这里直接生成体。
@@ -5532,6 +9432,7 @@ void Gen::gen_stmt(const Stmt* s) {
             unsigned saved_dbg_line = dbg_line_;
             if (debug_on()) dbg_begin_func(fn, fd->name.c_str());
             scopes_.emplace_back();
+            function_scope_indices_.push_back(scopes_.size() - 1);
             bool saved_toplevel = top_level_;
             top_level_ = false;  // 函数体内变量为局部
             unsigned i = 0;
@@ -5542,9 +9443,13 @@ void Gen::gen_stmt(const Stmt* s) {
                 llvm::AllocaInst* a =
                     make_alloca(ptypes[i], fn, p->name.c_str());
                 B->CreateStore(arg, a);
-                LVal lv{ptypes[i], B->CreateLoad(llvm_type(ptypes[i]), a)};
+                LVal lv{ptypes[i], B->CreateLoad(llvm_type(ptypes[i]), a), a};
                 if (ptypes[i] == VType::Object && p->type)
                     lv.obj_class = p->type->base_name;
+                if (p->type)
+                    for (auto& tp : p->type->params)
+                        lv.elem_params.push_back(
+                            type_from_name(tp->base_name));
                 scopes_.back()[p->name] = lv;
                 if (debug_on()) dbg_declare(p->name, ptypes[i], a);
                 ++i;
@@ -5556,6 +9461,7 @@ void Gen::gen_stmt(const Stmt* s) {
             if (!block_has_term(B->GetInsertBlock()))
                 B->CreateRet(llvm::Constant::getNullValue(llvm_type(rt)));
             scopes_.pop_back();
+            function_scope_indices_.pop_back();
             cur_sp_ = saved_sp;
             dbg_line_ = saved_dbg_line;
             top_level_ = saved_toplevel;
@@ -5566,6 +9472,20 @@ void Gen::gen_stmt(const Stmt* s) {
         case StmtKind::Assign: {
             auto* as = static_cast<const AssignStmt*>(s);
             gen_expr(as->assign.get());
+            break;
+        }
+        case StmtKind::Break: {
+            if (break_blocks_.empty())
+                throw std::runtime_error("break outside of a loop");
+            if (!block_has_term(cur_bb()))
+                B->CreateBr(break_blocks_.back());
+            break;
+        }
+        case StmtKind::Continue: {
+            if (continue_blocks_.empty())
+                throw std::runtime_error("continue outside of a loop");
+            if (!block_has_term(cur_bb()))
+                B->CreateBr(continue_blocks_.back());
             break;
         }
         default:
@@ -5621,16 +9541,130 @@ llvm::Value* Gen::cstr(const std::string& s) {
 }
 
 llvm::Value* Gen::coerce_arg(LVal v, VType target) {
-    if (target == VType::Float && v.type != VType::Float)
-        return B->CreateSIToFP(v.val, B->getDoubleTy(), "a.f");
+    if (target == VType::Str && v.type != VType::Str)
+        return to_vstr(v);
+    if (target == VType::Float && v.type != VType::Float) {
+        if (v.type == VType::Int || v.type == VType::Bool)
+            return B->CreateSIToFP(v.val, B->getDoubleTy(), "a.f");
+        if (v.type == VType::ExtFloat)
+            return B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_ext_to_f64", VType::Float, {VType::ExtFloat})),
+                {v.val});
+    }
     if (target == VType::Bool && v.type != VType::Bool)
-        return B->CreateICmpNE(v.val, B->getInt64(0), "a.b");
+        return gen_truthiness(v);
+    if (target == VType::Int && v.type == VType::Float)
+        return B->CreateFPToSI(v.val, B->getInt64Ty(), "a.i");
+    if (target == VType::Int && v.type == VType::UInt)
+        return v.val;
+    if (target == VType::UInt && v.type != VType::UInt)
+        return to_i64(v);
+    if (target == VType::Int && v.type == VType::Bool)
+        return B->CreateZExt(v.val, B->getInt64Ty(), "a.i");
+    if (target == VType::Char || target == VType::Unichar) {
+        llvm::Value* iv = to_i64(v);
+        if (target == VType::Char)
+            iv = B->CreateAnd(iv, B->getInt64(0xFF), "a.char");
+        return iv;
+    }
     // 类实例与整型槽互转（64 位同宽，按位透传，避免 IR 类型不匹配）
     if (target == VType::Int && v.type == VType::Object)
         return B->CreatePtrToInt(v.val, B->getInt64Ty(), "a.p2i");
     if (target == VType::Object && v.type == VType::Int)
         return B->CreateIntToPtr(v.val, B->getPtrTy(), "a.i2p");
     return v.val;  // int / 指针同宽
+}
+
+std::vector<Gen::BoundArg> Gen::bind_call_args(
+    const std::vector<std::unique_ptr<ParamDecl>>& params,
+    const std::vector<ExprPtr>& positional,
+    const std::vector<std::pair<std::string, ExprPtr>>& kwargs,
+    size_t param_offset, const std::string& owner_desc) {
+    std::vector<BoundArg> bound;
+    size_t np = params.size();
+    std::vector<bool> filled(np, false);
+    size_t vararg_index = np;
+    for (size_t i = param_offset; i < np; ++i) {
+        if (params[i]->is_vararg) {
+            vararg_index = i;
+            break;
+        }
+    }
+    size_t available = np > param_offset ? np - param_offset : 0;
+    if (positional.size() > available && vararg_index == np)
+        throw std::runtime_error(owner_desc + " accepts at most " +
+                                 std::to_string(available) +
+                                 " arguments, got " +
+                                 std::to_string(positional.size()));
+    size_t positional_count = positional.size();
+    if (vararg_index < np) {
+        size_t before_vararg = vararg_index - param_offset;
+        if (positional_count > before_vararg)
+            positional_count = before_vararg;
+    }
+    for (size_t i = 0; i < positional_count; ++i) {
+        size_t pi = param_offset + i;
+        bound.push_back({gen_expr(positional[i].get()), pi});
+        filled[pi] = true;
+    }
+    if (vararg_index < np) {
+        size_t first_extra = vararg_index - param_offset;
+        llvm::Value* list = B->CreateCall(
+            llvm::cast<llvm::Function>(
+                decl_vor("vor_list_new", VType::List, {})),
+            {});
+        VType elem = VType::Void;
+        for (size_t i = first_extra; i < positional.size(); ++i) {
+            LVal v = gen_expr(positional[i].get());
+            if (elem == VType::Void)
+                elem = v.type;
+            else if (elem != v.type)
+                elem = VType::Int;
+            B->CreateCall(
+                llvm::cast<llvm::Function>(decl_vor(
+                    "vor_list_push", VType::Void,
+                    {VType::List, VType::Int})),
+                {list, to_i64(v)});
+        }
+        LVal packed{VType::List, list};
+        packed.elem_type = elem;
+        bound.push_back({packed, vararg_index});
+        filled[vararg_index] = true;
+    }
+    for (const auto& [name, expr] : kwargs) {
+        size_t pi = np;
+        for (size_t i = param_offset; i < np; ++i) {
+            if (params[i]->name == name) {
+                pi = i;
+                break;
+            }
+        }
+        if (pi == np || params[pi]->is_vararg)
+            throw std::runtime_error("unexpected keyword argument '" + name +
+                                     "' for " + owner_desc);
+        if (filled[pi])
+            throw std::runtime_error("multiple values for argument '" + name +
+                                     "'");
+        bound.push_back({gen_expr(expr.get()), pi});
+        filled[pi] = true;
+    }
+    for (size_t pi = param_offset; pi < np; ++pi) {
+        if (params[pi]->is_vararg) continue;
+        if (filled[pi]) continue;
+        const ParamDecl& p = *params[pi];
+        if (!p.default_value)
+            throw std::runtime_error("missing argument '" + p.name + "' for " +
+                                     owner_desc);
+        bound.push_back({gen_expr(p.default_value.get()), pi});
+        filled[pi] = true;
+    }
+    // Sort into declaration order so the LLVM call matches the callee ABI.
+    std::sort(bound.begin(), bound.end(),
+              [](const BoundArg& a, const BoundArg& b) {
+                  return a.param_index < b.param_index;
+              });
+    return bound;
 }
 
 // 常量 C 字符串 -> VStr*（需要 VStr* 形参的运行时函数使用）
@@ -5647,14 +9681,72 @@ llvm::Value* Gen::to_vstr(LVal v) {
             llvm::cast<llvm::Function>(decl_vor(fn, VType::Str, p)), {a});
     };
     if (v.type == VType::Str) return v.val;
-    if (v.type == VType::Int) return cvt("vor_i64_to_str", {VType::Int}, v.val);
+    if (v.type == VType::Json) return v.val;
+    if (v.type == VType::Bin)
+        return cvt("vor_bin_decode", {VType::Bin}, v.val);
+    if (v.type == VType::Int)
+        return cvt("vor_i64_to_str", {VType::Int}, v.val);
+    if (v.type == VType::UInt)
+        return cvt("vor_u64_to_str", {VType::UInt}, v.val);
     if (v.type == VType::Float)
         return cvt("vor_double_to_str", {VType::Float}, v.val);
+    if (v.type == VType::Char || v.type == VType::Unichar)
+        return cvt(v.type == VType::Char ? "vor_char_to_str"
+                                         : "vor_unichar_to_str",
+                   {VType::Int}, v.val);
     if (v.type == VType::Bool) {
         llvm::Value* t = B->CreateGlobalString("true", "bstr");
         llvm::Value* f = B->CreateGlobalString("false", "bstr");
         return cvt("vor_str_from_cstr", {VType::Str},
                    B->CreateSelect(v.val, t, f));
+    }
+    auto type_code = [](VType t) -> int {
+        if (t == VType::Str) return 1;
+        if (t == VType::Float) return 2;
+        if (t == VType::Char || t == VType::Unichar) return 3;
+        return 0;
+    };
+    if (v.type == VType::List || v.type == VType::StrList ||
+        v.type == VType::Stack || v.type == VType::Queue ||
+        v.type == VType::Set || v.type == VType::UndSet) {
+        int code = 0;
+        if (v.type == VType::StrList || v.elem_type == VType::Str)
+            code = 1;
+        else if (v.elem_type == VType::Float)
+            code = 2;
+        else if (v.elem_type == VType::Char ||
+                 v.elem_type == VType::Unichar)
+            code = 3;
+        llvm::Value* fn = decl_vor("vor_list_to_str", VType::Str,
+                                   {VType::List, VType::Int});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn),
+                             {v.val, B->getInt64(code)});
+    }
+    if (v.type == VType::Dict) {
+        llvm::Value* fn = decl_vor("vor_dict_to_str", VType::Str,
+                                   {VType::Dict});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val});
+    }
+    if (v.type == VType::Pair) {
+        int ft = v.elem_params.size() > 0 ? type_code(v.elem_params[0]) : 0;
+        int st = v.elem_params.size() > 1 ? type_code(v.elem_params[1]) : 0;
+        llvm::Value* fn = decl_vor(
+            "vor_pair_to_str", VType::Str,
+            {VType::Pair, VType::Int, VType::Int});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn),
+                             {v.val, B->getInt64(ft), B->getInt64(st)});
+    }
+    if (v.type == VType::Tuple) {
+        long long mask = 0;
+        for (size_t i = 0; i < v.elem_params.size() && i < 30; ++i)
+            mask |= ((long long)type_code(v.elem_params[i])) << (2 * i);
+        llvm::Value* fn = decl_vor(
+            "vor_tuple_to_str", VType::Str,
+            {VType::Tuple, VType::Int, VType::Int});
+        return B->CreateCall(
+            llvm::cast<llvm::Function>(fn),
+            {v.val, B->getInt64(mask),
+             B->getInt64((long long)v.elem_params.size())});
     }
     return cvt("vor_str_from_cstr", {VType::Str},
                B->CreateGlobalString("", "estr"));
@@ -5684,10 +9776,11 @@ void Gen::gen_class(const ClassDeclStmt* cd) {
 void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     const std::string mname = cls + "." + fd->name;
     if (mod_->getFunction(mname)) return;
-    auto pv = [this](const auto& p) -> VType {
-        if (!p || !p->type) return VType::Int;
-        return type_from_name(p->type->base_name);  // class 名 -> Object
-    };
+    // Match top-level function registration: evaluate defaults once when the
+    // method is declared, in the enclosing class-declaration scope.
+    for (auto& p : fd->params)
+        if (p->default_value) (void)gen_expr(p->default_value.get());
+    auto pv = [this](const ParamDecl& p) -> VType { return param_type(p); };
     auto ptn = [](const auto& p) -> std::string {
         return (p && p->type) ? p->type->base_name : std::string();
     };
@@ -5695,7 +9788,7 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     std::vector<VType> ptypes;
     std::vector<std::string> ptnames;  // 形参声明的类型名（供 obj_class 记录）
     for (size_t i = 1; i < fd->params.size(); ++i) {
-        VType t = pv(fd->params[i]);
+        VType t = pv(*fd->params[i]);
         params.push_back(llvm_type(t));
         ptypes.push_back(t);
         ptnames.push_back(ptn(fd->params[i]));
@@ -5707,6 +9800,9 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     for (size_t i = 0; i < ptypes.size(); ++i) {
         LVal lv{ptypes[i], nullptr};
         if (ptypes[i] == VType::Object) lv.obj_class = ptnames[i];
+        if (fd->params[i + 1]->type)
+            for (auto& tp : fd->params[i + 1]->type->params)
+                lv.elem_params.push_back(type_from_name(tp->base_name));
         scopes_.back()[fd->params[i + 1]->name] = lv;
     }
     VType rt = (fd->ret_type.empty() || fd->ret_type == "auto")
@@ -5729,6 +9825,7 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     unsigned saved_dbg_line = dbg_line_;
     if (debug_on()) dbg_begin_func(fn, mname.c_str());
     scopes_.emplace_back();
+    function_scope_indices_.push_back(scopes_.size() - 1);
     bool saved_toplevel = top_level_;
     top_level_ = false;
     fn->arg_begin()->setName("self");
@@ -5742,6 +9839,9 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
         B->CreateStore(arg, a);
         LVal lv{ptypes[i], B->CreateLoad(llvm_type(ptypes[i]), a)};
         if (ptypes[i] == VType::Object) lv.obj_class = ptnames[i];
+        if (fd->params[i + 1]->type)
+            for (auto& tp : fd->params[i + 1]->type->params)
+                lv.elem_params.push_back(type_from_name(tp->base_name));
         scopes_.back()[pn] = lv;
         if (debug_on()) dbg_declare(pn, ptypes[i], a);
     }
@@ -5752,6 +9852,7 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     if (!block_has_term(B->GetInsertBlock()))
         B->CreateRet(llvm::Constant::getNullValue(llvm_type(rt)));
     scopes_.pop_back();
+    function_scope_indices_.pop_back();
     cur_sp_ = saved_sp;
     dbg_line_ = saved_dbg_line;
     top_level_ = saved_toplevel;
@@ -5762,10 +9863,7 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
 LVal Gen::gen_construct(const std::string& cls, const CallExpr* c) {
     if (!classes_.count(cls))
         throw std::runtime_error("unknown class '" + cls + "'");
-    auto pv = [this](const auto& p) -> VType {
-        if (!p || !p->type) return VType::Int;
-        return type_from_name(p->type->base_name);  // class 名 -> Object
-    };
+    auto pv = [this](const ParamDecl& p) -> VType { return param_type(p); };
     llvm::Value* clsPtr =
         B->CreateLoad(B->getPtrTy(), class_global(cls), "cls");
     llvm::Function* newFn = llvm::cast<llvm::Function>(
@@ -5780,11 +9878,11 @@ LVal Gen::gen_construct(const std::string& cls, const CallExpr* c) {
             throw std::runtime_error("method '" + owner +
                                      ".init' not generated");
         std::vector<llvm::Value*> args{obj};
-        for (size_t i = 0; i < c->args.size(); ++i) {
-            LVal a = gen_expr(c->args[i].get());
-            VType want = (i + 1 < init->params.size()) ? pv(init->params[i + 1])
-                                                       : VType::Int;
-            args.push_back(coerce_arg(a, want));
+        auto bound = bind_call_args(init->params, c->args, c->kwargs, 1,
+                                    "constructor of '" + cls + "'");
+        for (const auto& ba : bound) {
+            const ParamDecl& p = *init->params[ba.param_index];
+            args.push_back(coerce_arg(ba.value, pv(p)));
         }
         B->CreateCall(fn, args);
     }
@@ -5793,10 +9891,7 @@ LVal Gen::gen_construct(const std::string& cls, const CallExpr* c) {
 
 LVal Gen::gen_method_call(const LVal& obj, const std::string& name,
                           const CallExpr* c) {
-    auto pv = [this](const auto& p) -> VType {
-        if (!p || !p->type) return VType::Int;
-        return type_from_name(p->type->base_name);  // class 名 -> Object
-    };
+    auto pv = [this](const ParamDecl& p) -> VType { return param_type(p); };
     std::string owner;
     const FunctionDefStmt* fd = find_method(obj.obj_class, name, &owner);
     if (!fd)
@@ -5806,11 +9901,11 @@ LVal Gen::gen_method_call(const LVal& obj, const std::string& name,
     llvm::Function* fn = mod_->getFunction(mname);
     if (!fn) throw std::runtime_error("method '" + mname + "' not generated");
     std::vector<llvm::Value*> args{obj.val};
-    for (size_t i = 0; i < c->args.size(); ++i) {
-        LVal a = gen_expr(c->args[i].get());
-        VType want =
-            (i + 1 < fd->params.size()) ? pv(fd->params[i + 1]) : VType::Int;
-        args.push_back(coerce_arg(a, want));
+    auto bound = bind_call_args(fd->params, c->args, c->kwargs, 1,
+                                "method '" + mname + "'");
+    for (const auto& ba : bound) {
+        const ParamDecl& p = *fd->params[ba.param_index];
+        args.push_back(coerce_arg(ba.value, pv(p)));
     }
     VType rt = fn_ret_map_.count(mname) ? fn_ret_map_[mname] : VType::Int;
     return {rt, B->CreateCall(fn, args, "mcall")};
@@ -5827,8 +9922,8 @@ void Gen::collect_operators() {
     for (auto& st : prog_.stmts) {
         if (st->kind != StmtKind::OperatorDecl) continue;
         auto* od = static_cast<const OperatorDeclStmt*>(st.get());
-        op_overloads_[op_key(od->op, canon_type_name(od->left_type),
-                             canon_type_name(od->right_type), od->unary)] = od;
+        op_overloads_[op_key(od->op, od->left_type, od->right_type,
+                             od->form)] = od;
     }
 }
 
@@ -5949,11 +10044,36 @@ LVal Gen::gen_ext_call(const ExtDefStmt* ed, const CallExpr* c) {
     return {VType::Int, B->CreatePtrToInt(call, B->getInt64Ty(), "x.p2i")};
 }
 
+VType Gen::param_type(const ParamDecl& p) {
+    if (p.is_vararg) return VType::List;
+    if (p.type) return type_from_name(p.type->base_name);
+    if (p.default_value) {
+        VType dt = infer_expr_type(p.default_value.get());
+        if (dt != VType::Int) return dt;
+    }
+    return VType::Int;
+}
+
 VType Gen::type_from_name(const std::string& n) const {
     if (n == "float" || n == "double") return VType::Float;
     if (n == "bool") return VType::Bool;
     if (n == "str" || n == "string" || n == "unistr") return VType::Str;
+    if (n == "bin") return VType::Bin;
+    if (n == "char") return VType::Char;
+    if (n == "unichar") return VType::Unichar;
     if (n == "extfloat") return VType::ExtFloat;
+    // Scalar declarations preserve the initializer's dynamic type in the
+    // interpreter (e.g. `uint x = -1` stays int), so integer aliases all map
+    // to Int here. UInt is produced by uint()/ulong() casts and hex literals.
+    if (n == "uint" || n == "ulong" || n == "ushort") return VType::Int;
+    if (n == "stack") return VType::Stack;
+    if (n == "queue") return VType::Queue;
+    if (n == "set") return VType::Set;
+    if (n == "undset") return VType::UndSet;
+    if (n == "list") return VType::List;
+    if (n == "dict") return VType::Dict;
+    if (n == "pair") return VType::Pair;
+    if (n == "tuple") return VType::Tuple;
     if (classes_.count(n)) return VType::Object;
     return VType::Int;
 }
@@ -5963,12 +10083,18 @@ std::string Gen::lval_type_name(const LVal& v) const {
     switch (v.type) {
         case VType::Int:
             return "int";
+        case VType::UInt:
+            return "uint";
         case VType::Float:
             return "float";
         case VType::Bool:
             return "bool";
         case VType::Str:
             return "str";
+        case VType::Bin:
+            return "bin";
+        case VType::Json:
+            return "json";
         case VType::ExtFloat:
             return "extfloat";
         case VType::List:
@@ -5984,12 +10110,22 @@ std::string Gen::vtype_desc(VType t) {
     switch (t) {
         case VType::Int:
             return "int";
+        case VType::UInt:
+            return "uint";
         case VType::Float:
             return "double";  // 对齐解释器 Value::type_name
         case VType::Bool:
             return "bool";
+        case VType::Char:
+            return "char";
+        case VType::Unichar:
+            return "unichar";
         case VType::Str:
             return "str";
+        case VType::Bin:
+            return "bin";
+        case VType::Json:
+            return "json";
         case VType::List:
         case VType::StrList:
         case VType::StrListList:
@@ -5998,6 +10134,12 @@ std::string Gen::vtype_desc(VType t) {
             return "dict";
         case VType::Set:
             return "set";
+        case VType::UndSet:
+            return "undset";
+        case VType::Stack:
+            return "stack";
+        case VType::Queue:
+            return "queue";
         case VType::Pair:
             return "pair";
         case VType::Tuple:
@@ -6037,6 +10179,9 @@ std::string Gen::type_desc_of_expr(const Expr* e) {
             case LiteralExpr::LitKind::None:
                 return "None";
             default:
+                if (l->str_val.size() >= 2 && l->str_val[0] == '0' &&
+                    (l->str_val[1] == 'x' || l->str_val[1] == 'X'))
+                    return "uint";
                 return "int";
         }
     }
@@ -6059,6 +10204,9 @@ std::string Gen::type_desc_of_expr(const Expr* e) {
                 return s + ")";
             }
             if (cn == "__set_literal__" || cn == "set") return "set";
+            if (cn == "undset") return "undset";
+            if (cn == "uint" || cn == "ulong" || cn == "ushort")
+                return "uint";
             if (cn == "make_pair" || cn == "pair") return "pair";
             if (classes_.count(cn)) return cn;  // 构造调用 -> 类名
         }
@@ -6079,24 +10227,26 @@ std::string Gen::type_desc_of_expr(const Expr* e) {
 }
 
 std::string Gen::op_fn_name(const OperatorDeclStmt* od) const {
-    return std::string("op$") + (od->unary ? "u" : "b") + "$" +
+    const std::string suffix =
+        (od->form == 'b' || od->form == 'x')
+            ? (od->right_type.empty() ? "object" : od->right_type)
+            : "x";
+    return std::string("op$") + od->form + "$" +
            (od->left_type.empty() ? "object" : od->left_type) + "$" +
-           op_mnemonic(od->op) + "$" +
-           (od->unary ? "x"
-                      : (od->right_type.empty() ? "object" : od->right_type));
+           op_mnemonic(od->op) + "$" + suffix;
 }
 
 const OperatorDeclStmt* Gen::find_operator_decl(const std::string& op,
                                                 const std::string& lt,
                                                 const std::string& rt,
-                                                bool unary) const {
-    auto probe = [&](const std::string& a,
-                     const std::string& b) -> const OperatorDeclStmt* {
-        auto it = op_overloads_.find(
-            op_key(op, canon_type_name(a), canon_type_name(b), unary));
-        return it == op_overloads_.end() ? nullptr : it->second;
+                                                char form) const {
+    const OperatorDeclStmt* best = nullptr;
+    auto consider = [&](const std::string& a, const std::string& b) {
+        auto it = op_overloads_.find(op_key(op, a, b, form));
+        if (it == op_overloads_.end()) return;
+        if (!best || it->second->priority < best->priority) best = it->second;
     };
-    if (auto* od = probe(lt, rt)) return od;
+    consider(lt, rt);
     auto chain_of = [&](const std::string& cls) {
         std::vector<std::string> out;
         const ClassInfo* ci = find_class(cls);
@@ -6107,23 +10257,24 @@ const OperatorDeclStmt* Gen::find_operator_decl(const std::string& op,
         return out;
     };
     auto lc = chain_of(lt);
-    for (size_t i = 1; i < lc.size(); ++i)
-        if (auto* od = probe(lc[i], rt)) return od;
+    for (size_t i = 1; i < lc.size(); ++i) consider(lc[i], rt);
     auto rc = chain_of(rt);
-    for (size_t i = 1; i < rc.size(); ++i)
-        if (auto* od = probe(lt, rc[i])) return od;
-    return nullptr;
+    for (size_t i = 1; i < rc.size(); ++i) consider(lt, rc[i]);
+    return best;
 }
 
 void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     const std::string fnname = op_fn_name(od);
     if (mod_->getFunction(fnname)) return;
     VType lt = type_from_name(od->left_type);
-    VType rpt = od->unary ? VType::Void : type_from_name(od->right_type);
+    const bool binary = (od->form == 'b' || od->form == 'x');
+    VType rpt = binary ? type_from_name(od->right_type) : VType::Void;
     VType ret = type_from_name(od->ret_type);
-    std::vector<llvm::Type*> params{llvm_type(lt)};
+    const bool mutate_left = (od->form == 's');
+    std::vector<llvm::Type*> params{
+        mutate_left ? B->getPtrTy() : llvm_type(lt)};
     std::vector<VType> ptypes{lt};
-    if (!od->unary) {
+    if (binary) {
         params.push_back(llvm_type(rpt));
         ptypes.push_back(rpt);
     }
@@ -6142,6 +10293,7 @@ void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     unsigned saved_dbg_line = dbg_line_;
     if (debug_on()) dbg_begin_func(fn, fnname.c_str());
     scopes_.emplace_back();
+    function_scope_indices_.push_back(scopes_.size() - 1);
     bool saved_toplevel = top_level_;
     VType saved_ret = fn_ret_;
     top_level_ = false;
@@ -6150,6 +10302,15 @@ void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     for (size_t i = 0; i < ptypes.size(); ++i) {
         llvm::Argument* arg = fn->arg_begin() + (unsigned)i;
         arg->setName(pnames[i]);
+        if (i == 0 && mutate_left) {
+            // The first argument is the caller's storage pointer. Keep it as
+            // the variable slot so assignments alias the caller's object.
+            LVal lv{ptypes[i], B->CreateLoad(llvm_type(ptypes[i]), arg), arg};
+            if (ptypes[i] == VType::Object) lv.obj_class = ptypename[i];
+            scopes_.back()[pnames[i]] = lv;
+            if (debug_on()) dbg_declare(pnames[i], ptypes[i], arg);
+            continue;
+        }
         llvm::AllocaInst* a = make_alloca(ptypes[i], fn, pnames[i].c_str());
         B->CreateStore(arg, a);
         LVal lv{ptypes[i], B->CreateLoad(llvm_type(ptypes[i]), a)};
@@ -6165,6 +10326,7 @@ void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     if (!block_has_term(B->GetInsertBlock()))
         B->CreateRet(llvm::Constant::getNullValue(llvm_type(ret)));
     scopes_.pop_back();
+    function_scope_indices_.pop_back();
     cur_sp_ = saved_sp;
     dbg_line_ = saved_dbg_line;
     top_level_ = saved_toplevel;
@@ -6180,8 +10342,15 @@ LVal Gen::call_operator_fn(const OperatorDeclStmt* od, const LVal& l,
         throw std::runtime_error("operator '" + od->op + "' (" + fnname +
                                  ") not generated");
     std::vector<llvm::Value*> args;
-    args.push_back(coerce_arg(l, type_from_name(od->left_type)));
-    if (!od->unary)
+    if (od->form == 's') {
+        if (!l.slot)
+            throw std::runtime_error("postfix operator '" + od->op +
+                                     "' requires a mutable variable");
+        args.push_back(l.slot);
+    } else {
+        args.push_back(coerce_arg(l, type_from_name(od->left_type)));
+    }
+    if (od->form == 'b' || od->form == 'x')
         args.push_back(coerce_arg(r, type_from_name(od->right_type)));
     VType rt = fn_ret_map_.count(fnname) ? fn_ret_map_[fnname] : VType::Int;
     LVal out{rt, B->CreateCall(fn, args, "opcall")};
@@ -6291,6 +10460,7 @@ std::string Gen::run(llvm::Module& mod) {
     collect_classes();    // 先扫描 class 声明，供 VarDecl / 构造 / 方法调用解析
     collect_operators();  // 再扫描顶层 operator 声明，供二元/一元运算静态分派
     collect_extdefs();    // 再扫描顶层 extdef 声明，供外部 C 函数调用解析
+    register_top_level_signatures();  // 函数签名先于函数体/调用点确定
 
     // 遍历顶层语句（P1：顺序生成，函数定义内置在 gen_stmt 中）
 

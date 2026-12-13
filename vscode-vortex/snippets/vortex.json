@@ -17,6 +17,82 @@
     ],
     "description": "Define a function with a return type"
   },
+  "Function with default argument": {
+    "prefix": "defargs",
+    "body": [
+      "def ${1:name}(${2:a}, ${3:b = 10}) {",
+      "\treturn $0;",
+      "}"
+    ],
+    "description": "Define a function with a default parameter"
+  },
+  "Variadic function": {
+    "prefix": "defvararg",
+    "body": [
+      "def ${1:name}(${2:first}, *${3:rest}) {",
+      "\tfor (${4:item} in ${3:rest}) {",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ],
+    "description": "Define a function collecting extra arguments in a list"
+  },
+  "Constant": {
+    "prefix": "const",
+    "body": [
+      "const ${1:int} ${2:name} = ${3:value};"
+    ],
+    "description": "Define a read-only binding"
+  },
+  "Global declaration": {
+    "prefix": "global",
+    "body": [
+      "global ${1:name};"
+    ],
+    "description": "Bind a name inside a function to the module-level variable"
+  },
+  "Range loop": {
+    "prefix": "forrange",
+    "body": [
+      "for (${1:i} in range(${2:0}, ${3:n})) {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Iterate over an integer range (end exclusive)"
+  },
+  "List methods": {
+    "prefix": "listops",
+    "body": [
+      "${1:list}.append(${2:value});",
+      "${1:list}.insert(${3:0}, ${4:value});",
+      "print(${1:list}.contains(${5:value}));",
+      "${1:list}.sort();",
+      "${6:part} = ${1:list}.slice(${7:0}, ${8:len(${1:list})});"
+    ],
+    "description": "Common list mutation and query methods"
+  },
+  "Dictionary methods": {
+    "prefix": "dictops",
+    "body": [
+      "${1:dict}.put(${2:key}, ${3:value});",
+      "print(${1:dict}.get(${2:key}, ${4:default}));",
+      "print(${1:dict}.contains(${2:key}));",
+      "${1:dict}.setdefault(${2:key}, ${3:value});",
+      "${1:dict}.erase(${2:key});"
+    ],
+    "description": "Common dictionary mutation and query methods"
+  },
+  "Set algebra": {
+    "prefix": "setops",
+    "body": [
+      "${1:a}.insert(${2:value});",
+      "print(${1:a}.union(${3:b}));",
+      "print(${1:a}.intersection(${3:b}));",
+      "print(${1:a}.difference(${3:b}));",
+      "print(${1:a}.is_subset(${3:b}));"
+    ],
+    "description": "Set mutation, union/intersection/difference and subset check"
+  },
   "Class": {
     "prefix": "class",
     "body": [
@@ -122,5 +198,77 @@
       "${1:int} @${2:p} = ${3:b};"
     ],
     "description": "Declare an address variable (dereference with ~name)"
+  },
+  "Unordered set": {
+    "prefix": "undsetops",
+    "body": [
+      "undset ${1:us};",
+      "${1:us}.insert(${2:value});",
+      "print(${1:us}.contains(${2:value}));",
+      "print(${1:us}.union(${3:other}));",
+      "${1:us}.rehash(${4:16});"
+    ],
+    "description": "Create and use an unordered set"
+  },
+  "Unsigned integer": {
+    "prefix": "uintcast",
+    "body": [
+      "ulong ${1:n} = ulong(${2:-1});",
+      "print(${1:n});"
+    ],
+    "description": "Create an unsigned 64-bit value"
+  },
+  "Binary buffer": {
+    "prefix": "binops",
+    "body": [
+      "bin ${1:b} = bin(\"${2:text}\");",
+      "${1:b}.append(${3:0});",
+      "print(${1:b}.hex());",
+      "print(${1:b}.slice(${4:0}, ${5:4}).decode());"
+    ],
+    "description": "Create and inspect a binary byte buffer"
+  },
+  "Enumerate and zip": {
+    "prefix": "composite",
+    "body": [
+      "for (${1:p} in enumerate(${2:items}, ${3:0})) {",
+      "\tprint(${1:p}.first, ${1:p}.second);",
+      "}",
+      "for (${4:t} in zip(${2:items}, ${5:other})) {",
+      "\tprint(${4:t}[0], ${4:t}[1]);",
+      "}"
+    ],
+    "description": "Iterate index/value pairs and zipped tuples"
+  },
+  "JSON round-trip": {
+    "prefix": "jsonrt",
+    "body": [
+      "import json;",
+      "object ${1:value} = json.parse(${2:\"{\\\"key\\\": [1, 2]}\"});",
+      "print(json.get(${1:value}, \"key\"));",
+      "print(json.stringify(${1:value}));"
+    ],
+    "description": "Parse, query and serialize recursive JSON"
+  },
+  "Typed pair and tuple": {
+    "prefix": "pairtuple",
+    "body": [
+      "pair<${1:int}, ${2:str}> ${3:p} = {${4:1}, ${5:\"hello\"}};",
+      "print(${3:p}.first, ${3:p}.second);",
+      "tuple<${1:int}, ${2:str}> ${6:t} = {${4:1}, ${5:\"hello\"}};",
+      "print(get<0>(${6:t}), ${6:t}.get(1));"
+    ],
+    "description": "Declare typed pair/tuple values and read their fields"
+  },
+  "Dict from keys or pairs": {
+    "prefix": "dictbuild",
+    "body": [
+      "dict ${1:d} = dict.fromkeys([${2:\"a\", \"b\"}], ${3:0});",
+      "dict ${2:e} = [(\"one\", 1), (\"two\", 2)];",
+      "for (${4:k} in ${2:e}) {",
+      "\tprint(${4:k}, ${2:e}[${4:k}]);",
+      "}"
+    ],
+    "description": "Build dictionaries from a key list or (key, value) pairs"
   }
 }

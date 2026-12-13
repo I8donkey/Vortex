@@ -1,0 +1,18 @@
+# Const bindings remain readable and can be captured, but not reassigned.
+const int answer = 42;
+const double pi = 3.5;
+const str label = "fixed";
+print(answer);
+print(pi);
+print(label);
+
+def read_const() { return answer + 1; }
+print(read_const());
+object cap = lambda() { print(label); };
+cap();
+
+int mutable = 7;
+int ~alias = mutable;
+alias = 8;
+print(mutable);
+print("done");

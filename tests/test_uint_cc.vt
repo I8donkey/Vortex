@@ -1,0 +1,55 @@
+# Unsigned integers: conversion, display, arithmetic and type metadata.
+uint a;
+print(a);
+print(type(a));
+print(isinstance(a, "uint"));
+ulong b = ulong(-1);
+print(b);
+print(type(b));
+print(isinstance(b, "uint"));
+print(isinstance(b, "ulong"));
+print(uint("42"));
+print(int(uint(7)));
+
+uint x = 10;
+uint y = 3;
+print(x + y);
+print(x - y);
+print(x * y);
+print(x / y);
+print(x // y);
+print(x % y);
+print(x & y);
+print(x | y);
+print(x ^ y);
+print(x << 2);
+print(x >> 2);
+print(~x);
+
+uint big = ulong(-1);
+print(big);
+print(big == 18446744073709551615);
+print(big > 1);
+print(format(big, "x"));
+print(format(big, "X"));
+
+# Mixed signed/unsigned arithmetic promotes to unsigned.
+print(0 - uint(1));
+print(uint(5) + 2);
+print(uint(5) // 2);
+print(uint(5) % 2);
+print(-uint(5));
+
+# Plain assignment updates the dynamic signedness of the binding.
+uint m = 1;
+print(type(m));
+m = -1;
+print(m);
+print(type(m));
+m = uint(9);
+print(m);
+print(type(m));
+
+def show(v) { print(v); print(type(v)); }
+show(uint(123));
+print("done");

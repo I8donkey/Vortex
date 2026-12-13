@@ -1,0 +1,99 @@
+{
+  "name": "vmake",
+  "scopeName": "source.vmake",
+  "fileTypes": ["VmakeLists.txt", "vmake"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#variables" },
+    { "include": "#commands" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.vmake",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.vmake",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.vmake",
+              "match": "\\\\."
+            },
+            { "include": "#variables" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.vmake",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.vmake",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "variables": {
+      "patterns": [
+        {
+          "name": "variable.other.readwrite.vmake",
+          "match": "\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}"
+        },
+        {
+          "name": "variable.other.readwrite.vmake",
+          "match": "\\$ENV\\{[A-Za-z_][A-Za-z0-9_]*\\}"
+        }
+      ]
+    },
+    "commands": {
+      "patterns": [
+        {
+          "name": "support.function.command.vmake",
+          "match": "(?<![A-Za-z0-9_])(?:vmake_minimum_required|cmake_minimum_required|project|set|unset|option|list|message|add_subdirectory|include|add_executable|add_library|target_sources|target_include_directories|target_link_libraries|target_compile_definitions|target_compile_options|target_link_options|target_vortex_modules|add_dependencies|set_target_properties|file|get_filename_component|configure_file|install|find_program|find_path|find_library|find_package|execute_process|add_custom_command|add_custom_target|try_compile)(?=\\s*\\()"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.vmake",
+          "match": "\\b(?:if|elseif|else|endif|foreach|endforeach|while|endwhile|break|continue|return|function|endfunction|macro|endmacro)\\b"
+        },
+        {
+          "name": "keyword.other.scope.vmake",
+          "match": "\\b(?:PUBLIC|PRIVATE|INTERFACE|OUTPUT|COMMAND|DEPENDS|WORKING_DIRECTORY|COMMENT|ALL|SOURCES|BYPRODUCTS|OUTPUT_VARIABLE|ERROR_VARIABLE|RESULT_VARIABLE|RESULT_VAR|CMAKE_FLAGS|COMPILE_DEFINITIONS|LINK_OPTIONS|REQUIRED|QUIET|CONFIG|MODULE|PATHS|HINTS|NO_DEFAULT_PATH|PROPERTIES|VT_MAIN|APPEND|PREPEND|LENGTH|GET|FIND|JOIN|INSERT|REMOVE_ITEM|REMOVE_AT|REVERSE|SORT|REMOVE_DUPLICATES|SUBLIST|FILTER|TRANSFORM|INCLUDE|EXCLUDE|REGEX|COMPARE|NUMERIC|ORDER|ASCENDING|DESCENDING|TOUPPER|TOLOWER|STRIP|REPLACE)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.vmake",
+          "match": "\\b(?:TRUE|FALSE|ON|OFF|YES|NO|NOTFOUND|Ninja|DEBUG|RELEASE|RelWithDebInfo|MinSizeRel)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.vmake",
+          "match": "\\b(?:AND|OR|NOT|COMMAND|DEFINED|EXISTS|TARGET|IS_DIRECTORY|STREQUAL|MATCHES|LESS|GREATER|EQUAL|LESS_EQUAL|GREATER_EQUAL|VERSION_LESS|VERSION_GREATER|VERSION_EQUAL)\\b"
+        }
+      ]
+    }
+  }
+}

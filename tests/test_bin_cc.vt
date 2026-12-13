@@ -1,0 +1,43 @@
+# bin byte sequences: conversion, indexing, mutation, search and formatting.
+bin b = bin("hello");
+print(b.len());
+print(len(b));
+print(type(b));
+print(isinstance(b, "bin"));
+print(b[0]);
+print(b[4]);
+print(b.hex());
+print(b.decode());
+
+b.append(33);
+print(b.len());
+print(b.decode());
+b.append(65, 0);
+print(b.decode());
+b[0] = 74;
+print(b.decode());
+b.erase(0, 0);
+print(b.decode());
+print(b.find(bin("ll")));
+print(b.find(bin("zz")));
+print(b.count(bin("l")));
+print(b.slice(1, 4).decode());
+b.replace(0, 1, bin("Y"));
+print(b.decode());
+b.replace(bin("l"), bin("L"));
+print(b.decode());
+
+bin c = bin(255);
+print(c.len());
+print(c[0]);
+print(c.hex());
+print(c == bin(255));
+print(c != b);
+print((c + bin("x")).len());
+print(bin("") == bin(0));
+
+bin empty;
+print(empty.len());
+print(empty.hex());
+print(empty.decode());
+print("done");

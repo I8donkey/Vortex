@@ -67,7 +67,14 @@ struct FunctionValue {
     bool has_vararg = false;
     bool is_builtin = false;
     const FunctionDefStmt* def = nullptr;  // AST
+    // Closure environment for lambdas; null for ordinary named functions.
+    Environment* closure_env = nullptr;
     std::function<ValuePtr(const ValueVec&, Environment&)> builtin_fn;
+    // Optional keyword-aware wrapper used by bound user-function methods.
+    std::function<ValuePtr(
+        const ValueVec&, Environment&,
+        const std::unordered_map<std::string, ValuePtr>&)>
+        builtin_kwargs_fn;
 };
 
 // ========== MemAdr: 引用环境中的变量 ==========

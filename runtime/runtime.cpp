@@ -25,6 +25,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -75,6 +76,9 @@ void vor_obj_release(void* obj) {
         } else if (o->tag == 4) {
             VTuple* t = (VTuple*)o;
             std::free(t->elems);
+        } else if (o->tag == 6) {
+            VBin* b = (VBin*)o;
+            std::free(b->data);
         }
         std::free(o);
     }
@@ -126,12 +130,139 @@ VStr* vor_i64_to_str(long long v) {
     snprintf(buf, sizeof(buf), "%lld", v);
     return vor_str_from_cstr(buf);
 }
+VStr* vor_u64_to_str(unsigned long long v) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%llu", v);
+    return vor_str_from_cstr(buf);
+}
 VStr* vor_double_to_str(double v) {
     char buf[64];
     format_double(buf, sizeof(buf), v);
     return vor_str_from_cstr(buf);
 }
 VStr* vor_bool_to_str(int b) { return vor_str_from_cstr(b ? "true" : "false"); }
+
+VStr* vor_char_to_str(long long c) {
+    char buf[1];
+    buf[0] = static_cast<char>(c & 0xFF);
+    return vor_str_from_bytes(buf, 1);
+}
+
+VStr* vor_unichar_to_str(long long c) {
+    unsigned cp = static_cast<unsigned>(c);
+    char buf[4];
+    int n = 0;
+    if (cp < 0x80) {
+        buf[n++] = static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        buf[n++] = static_cast<char>(0xC0 | (cp >> 6));
+        buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        buf[n++] = static_cast<char>(0xE0 | (cp >> 12));
+        buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        buf[n++] = static_cast<char>(0xF0 | (cp >> 18));
+        buf[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return vor_str_from_bytes(buf, n);
+}
+
+void vor_print_char(long long c) {
+    VStr* s = vor_char_to_str(c);
+    vor_print_str(s);
+}
+
+void vor_print_unichar(long long c) {
+    VStr* s = vor_unichar_to_str(c);
+    vor_print_str(s);
+}
+
+VStr* vor_input(VStr* prompt) {
+    if (prompt) {
+        vor_print_str(prompt);
+        std::fflush(stdout);
+    }
+    std::string line;
+    if (!std::getline(std::cin, line)) return vor_str_from_cstr("");
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return vor_str_from_bytes(line.data(), static_cast<int>(line.size()));
+}
+
+static std::string format_spec_text(VStr* spec) {
+    return spec ? std::string(spec->data, (size_t)spec->len) : std::string();
+}
+
+VStr* vor_format_i64(long long v, VStr* spec) {
+    std::string s = format_spec_text(spec);
+    std::ostringstream oss;
+    if (!s.empty() && s.back() == 'X') {
+        oss << std::uppercase << std::hex << v;
+        return vor_str_from_cstr(oss.str().c_str());
+    }
+    if (!s.empty() && s.back() == 'x') {
+        oss << std::hex << v;
+        return vor_str_from_cstr(oss.str().c_str());
+    }
+    if (s.size() >= 2 && s[0] == '.') {
+        try {
+            int prec = std::stoi(
+                s.substr(1, s.size() - 1 -
+                                (s.back() == 'f' || s.back() == 'F' ? 1 : 0)));
+            oss << std::fixed << std::setprecision(prec) << (double)v;
+            return vor_str_from_cstr(oss.str().c_str());
+        } catch (...) {
+        }
+    }
+    return vor_i64_to_str(v);
+}
+
+VStr* vor_format_u64(unsigned long long v, VStr* spec) {
+    std::string s = format_spec_text(spec);
+    std::ostringstream oss;
+    if (!s.empty() && s.back() == 'X') {
+        oss << std::uppercase << std::hex << v;
+        return vor_str_from_cstr(oss.str().c_str());
+    }
+    if (!s.empty() && s.back() == 'x') {
+        oss << std::hex << v;
+        return vor_str_from_cstr(oss.str().c_str());
+    }
+    if (s.size() >= 2 && s[0] == '.') {
+        try {
+            int prec = std::stoi(
+                s.substr(1, s.size() - 1 -
+                                (s.back() == 'f' || s.back() == 'F' ? 1 : 0)));
+            oss << std::fixed << std::setprecision(prec) << (long double)v;
+            return vor_str_from_cstr(oss.str().c_str());
+        } catch (...) {
+        }
+    }
+    return vor_u64_to_str(v);
+}
+
+VStr* vor_format_f64(double v, VStr* spec) {
+    std::string s = format_spec_text(spec);
+    if (s.size() >= 2 && s[0] == '.') {
+        try {
+            int prec = std::stoi(
+                s.substr(1, s.size() - 1 -
+                                (s.back() == 'f' || s.back() == 'F' ? 1 : 0)));
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(prec) << v;
+            return vor_str_from_cstr(oss.str().c_str());
+        } catch (...) {
+        }
+    }
+    return vor_double_to_str(v);
+}
+
+VStr* vor_format_str(VStr* v, VStr* spec) {
+    (void)spec;
+    return v ? v : vor_str_from_cstr("");
+}
 
 // str -> 标量（解析失败抛异常，与解释器一致；类型化 ValueError）
 static VORTEX_RT_NORETURN void throw_rt(const char* msg) {
@@ -152,6 +283,19 @@ long long vor_cast_i64(VStr* s) {
     }
     return 0;
 }
+unsigned long long vor_cast_u64(VStr* s) {
+    if (!s) throw_rt("Cannot convert str to uint");
+    std::string txt(s->data, (size_t)s->len);
+    try {
+        size_t pos = 0;
+        unsigned long long v = std::stoull(txt, &pos);
+        if (pos != txt.size()) throw std::invalid_argument("trailing");
+        return v;
+    } catch (...) {
+        throw_rt(("Cannot convert '" + txt + "' to uint").c_str());
+    }
+    return 0;
+}
 double vor_cast_f64(VStr* s) {
     if (!s) throw_rt("Cannot convert str to float");
     std::string txt(s->data, (size_t)s->len);
@@ -164,6 +308,218 @@ double vor_cast_f64(VStr* s) {
         throw_rt(("Cannot convert '" + txt + "' to float").c_str());
     }
     return 0.0;
+}
+
+// ========== bin（字节序列） ==========
+static void bin_reserve(VBin* b, long long need) {
+    if (need <= b->cap) return;
+    long long cap = b->cap > 0 ? b->cap : 8;
+    while (cap < need) cap *= 2;
+    b->data = static_cast<unsigned char*>(
+        std::realloc(b->data, static_cast<size_t>(cap)));
+    if (!b->data) std::abort();
+    b->cap = cap;
+}
+
+static VBin* bin_alloc(void) {
+    VBin* b = static_cast<VBin*>(xmalloc(sizeof(VBin)));
+    b->hdr.refcount = 1;
+    b->hdr.tag = 6;
+    b->hdr.next = nullptr;
+    b->len = 0;
+    b->cap = 0;
+    b->data = nullptr;
+    return b;
+}
+
+VBin* vor_bin_new(void) { return bin_alloc(); }
+
+VBin* vor_bin_from_bytes(const unsigned char* data, long long len) {
+    VBin* b = bin_alloc();
+    if (len > 0) {
+        bin_reserve(b, len);
+        if (data) std::memcpy(b->data, data, static_cast<size_t>(len));
+        b->len = len;
+    }
+    return b;
+}
+
+VBin* vor_bin_from_str(VStr* s) {
+    return vor_bin_from_bytes(
+        reinterpret_cast<const unsigned char*>(s ? s->data : ""),
+        s ? s->len : 0);
+}
+
+VBin* vor_bin_from_i64(long long v) {
+    unsigned char bytes[8];
+    unsigned long long x = static_cast<unsigned long long>(v);
+    for (int i = 0; i < 8; ++i) {
+        bytes[i] = static_cast<unsigned char>(x & 0xFF);
+        x >>= 8;
+    }
+    return vor_bin_from_bytes(bytes, 8);
+}
+
+long long vor_bin_len(VBin* b) { return b ? b->len : 0; }
+
+static long long bin_norm_index(VBin* b, long long idx, bool for_write) {
+    if (idx < 0) idx += b->len;
+    if (idx < 0 || idx >= b->len) {
+        (void)for_write;
+        throw_rt("Bin index out of range");
+    }
+    return idx;
+}
+
+long long vor_bin_get(VBin* b, long long idx) {
+    if (!b) throw_rt("Bin index out of range");
+    idx = bin_norm_index(b, idx, false);
+    return b->data[idx];
+}
+
+void vor_bin_set(VBin* b, long long idx, long long value) {
+    idx = bin_norm_index(b, idx, true);
+    b->data[idx] = static_cast<unsigned char>(value);
+}
+
+void vor_bin_append(VBin* b, long long value, long long pos) {
+    if (pos < 0 || pos > b->len) pos = b->len;
+    bin_reserve(b, b->len + 1);
+    std::memmove(b->data + pos + 1, b->data + pos,
+                 static_cast<size_t>(b->len - pos));
+    b->data[pos] = static_cast<unsigned char>(value);
+    ++b->len;
+}
+
+void vor_bin_append_bin(VBin* b, VBin* other, long long pos) {
+    if (!other || other->len == 0) return;
+    if (pos < 0 || pos > b->len) pos = b->len;
+    long long n = other->len;
+    bin_reserve(b, b->len + n);
+    std::memmove(b->data + pos + n, b->data + pos,
+                 static_cast<size_t>(b->len - pos));
+    std::memcpy(b->data + pos, other->data, static_cast<size_t>(n));
+    b->len += n;
+}
+
+void vor_bin_erase(VBin* b, long long left, long long right_inclusive) {
+    // Matches the interpreter: invalid/empty ranges are ignored.
+    if (left < 0) left = 0;
+    if (right_inclusive < left || right_inclusive >= b->len) return;
+    long long n = right_inclusive - left + 1;
+    std::memmove(b->data + left, b->data + right_inclusive + 1,
+                 static_cast<size_t>(b->len - right_inclusive - 1));
+    b->len -= n;
+}
+
+static long long bin_find_from(VBin* b, VBin* p, long long start) {
+    if (!p || p->len == 0) return 0;
+    if (start < 0) start = 0;
+    if (p->len > b->len - start) return -1;
+    for (long long i = start; i + p->len <= b->len; ++i) {
+        if (std::memcmp(b->data + i, p->data, static_cast<size_t>(p->len)) == 0)
+            return i;
+    }
+    return -1;
+}
+
+long long vor_bin_find(VBin* b, VBin* pattern) {
+    if (!b || !pattern) return -1;
+    return bin_find_from(b, pattern, 0);
+}
+
+long long vor_bin_count(VBin* b, VBin* pattern) {
+    if (!b || !pattern || pattern->len == 0) return 0;
+    long long count = 0;
+    long long pos = 0;
+    while (true) {
+        long long at = bin_find_from(b, pattern, pos);
+        if (at < 0) break;
+        ++count;
+        pos = at + pattern->len;
+    }
+    return count;
+}
+
+void vor_bin_replace_range(VBin* b, long long left, long long right,
+                           VBin* replacement) {
+    if (left < 0) left = 0;
+    if (right >= b->len) right = b->len - 1;
+    long long remove = (left <= right && right < b->len)
+                           ? right - left + 1
+                           : 0;
+    long long n = replacement ? replacement->len : 0;
+    long long new_len = b->len - remove + n;
+    bin_reserve(b, new_len);
+    if (remove > 0)
+        std::memmove(b->data + left, b->data + left + remove,
+                     static_cast<size_t>(b->len - left - remove));
+    if (n > 0) {
+        // Shift the tail right to make room for the replacement.
+        std::memmove(b->data + left + n, b->data + left,
+                     static_cast<size_t>(b->len - left - remove));
+        std::memcpy(b->data + left, replacement->data,
+                    static_cast<size_t>(n));
+    }
+    b->len = new_len;
+}
+
+void vor_bin_replace_all(VBin* b, VBin* old_pattern, VBin* replacement) {
+    if (!old_pattern || old_pattern->len == 0) return;
+    long long off = 0;
+    while (true) {
+        long long at = bin_find_from(b, old_pattern, off);
+        if (at < 0) break;
+        vor_bin_replace_range(b, at, at + old_pattern->len - 1, replacement);
+        off = at + (replacement ? replacement->len : 0);
+    }
+}
+
+VBin* vor_bin_slice(VBin* b, long long start, long long end) {
+    if (!b) return vor_bin_new();
+    if (start < 0) start = 0;
+    if (end > b->len) end = b->len;
+    if (start > b->len) start = b->len;
+    if (end < start) end = start;
+    return vor_bin_from_bytes(b->data + start, end - start);
+}
+
+VStr* vor_bin_hex(VBin* b) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    if (b) {
+        out.reserve(static_cast<size_t>(b->len * 2));
+        for (long long i = 0; i < b->len; ++i) {
+            unsigned char c = b->data[i];
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 0xF]);
+        }
+    }
+    return vor_str_from_bytes(out.data(), static_cast<int>(out.size()));
+}
+
+VStr* vor_bin_decode(VBin* b) {
+    if (!b || b->len == 0) return vor_str_from_cstr("");
+    return vor_str_from_bytes(reinterpret_cast<const char*>(b->data),
+                              static_cast<int>(b->len));
+}
+
+VBin* vor_bin_copy(VBin* b) {
+    return b ? vor_bin_from_bytes(b->data, b->len) : vor_bin_new();
+}
+
+int vor_bin_eq(VBin* a, VBin* b) {
+    if (a == b) return 1;
+    if (!a || !b || a->len != b->len) return 0;
+    return a->len == 0 ||
+           std::memcmp(a->data, b->data, static_cast<size_t>(a->len)) == 0;
+}
+
+VBin* vor_bin_concat(VBin* a, VBin* b) {
+    VBin* r = vor_bin_new();
+    if (a) vor_bin_append_bin(r, a, r->len);
+    if (b) vor_bin_append_bin(r, b, r->len);
+    return r;
 }
 
 // ========== 异常：setjmp/longjmp (P3 try/catch) ==========
@@ -398,6 +754,159 @@ void vor_print_int_list(VList* l) {
     }
     std::fputc(']', stdout);
 }
+void vor_print_char_list(VList* l) {
+    if (!l) {
+        std::fputs("[]", stdout);
+        return;
+    }
+    std::fputc('[', stdout);
+    for (int i = 0; i < l->len; ++i) {
+        if (i) std::fputs(", ", stdout);
+        std::fputc((int)(unsigned char)l->elems[i], stdout);
+    }
+    std::fputc(']', stdout);
+}
+void vor_print_str_list(VList* l) {
+    if (!l) {
+        std::fputs("[]", stdout);
+        return;
+    }
+    std::fputc('[', stdout);
+    for (int i = 0; i < l->len; ++i) {
+        if (i) std::fputs(", ", stdout);
+        VStr* s = reinterpret_cast<VStr*>(l->elems[i]);
+        std::fputc('"', stdout);
+        if (s) {
+            for (int j = 0; j < s->len; ++j) {
+                unsigned char ch = static_cast<unsigned char>(s->data[j]);
+                if (ch == '\\' || ch == '"') std::fputc('\\', stdout);
+                if (ch == '\n')
+                    std::fputs("\\n", stdout);
+                else if (ch == '\r')
+                    std::fputs("\\r", stdout);
+                else if (ch == '\t')
+                    std::fputs("\\t", stdout);
+                else
+                    std::fputc(ch, stdout);
+            }
+        }
+        std::fputc('"', stdout);
+    }
+    std::fputc(']', stdout);
+}
+void vor_print_float_list(VList* l) {
+    if (!l) {
+        std::fputs("[]", stdout);
+        return;
+    }
+    std::fputc('[', stdout);
+    for (int i = 0; i < l->len; ++i) {
+        if (i) std::fputs(", ", stdout);
+        double value;
+        static_assert(sizeof(value) == sizeof(l->elems[i]),
+                      "double and list slots must have the same width");
+        std::memcpy(&value, &l->elems[i], sizeof(value));
+        char buf[64];
+        format_double(buf, sizeof(buf), value);
+        std::fputs(buf, stdout);
+    }
+    std::fputc(']', stdout);
+}
+// ========== 容器 -> 字符串（与解释器 Value::to_string 对齐）==========
+static void repr_append_escaped(std::string& out, const VStr* s) {
+    out.push_back('"');
+    if (s) {
+        for (int i = 0; i < s->len; ++i) {
+            unsigned char ch = static_cast<unsigned char>(s->data[i]);
+            if (ch == '\\' || ch == '"') out.push_back('\\');
+            if (ch == '\n')
+                out += "\\n";
+            else if (ch == '\r')
+                out += "\\r";
+            else if (ch == '\t')
+                out += "\\t";
+            else
+                out.push_back((char)ch);
+        }
+    }
+    out.push_back('"');
+}
+
+VStr* vor_list_to_str(const VList* l, int elem_type) {
+    // elem_type: 0=int, 1=str, 2=float, 3=char, 4=pair, 5=tuple
+    std::string out = "[";
+    if (l) {
+        for (int i = 0; i < l->len; ++i) {
+            if (i) out += ", ";
+            long long e = l->elems[i];
+            if (elem_type == 1) {
+                repr_append_escaped(out, reinterpret_cast<const VStr*>(e));
+            } else if (elem_type == 2) {
+                double d;
+                static_assert(sizeof(d) == sizeof(e), "slot width");
+                std::memcpy(&d, &e, sizeof(d));
+                char buf[64];
+                format_double(buf, sizeof(buf), d);
+                out += buf;
+            } else if (elem_type == 3) {
+                out.push_back((char)(unsigned char)e);
+            } else {
+                out += std::to_string(e);
+            }
+        }
+    }
+    out.push_back(']');
+    return vor_str_from_cstr(out.c_str());
+}
+
+VStr* vor_pair_to_str(const VPair* p, int first_type, int second_type) {
+    std::string out = "(";
+    auto field = [&](long long raw, int type) {
+        if (type == 1)
+            out += std::string(reinterpret_cast<const VStr*>(raw)->data,
+                               reinterpret_cast<const VStr*>(raw)->len);
+        else if (type == 2) {
+            double d;
+            std::memcpy(&d, &raw, sizeof(d));
+            char buf[64];
+            format_double(buf, sizeof(buf), d);
+            out += buf;
+        } else
+            out += std::to_string(raw);
+    };
+    if (p) {
+        field(p->first, first_type);
+        out += ", ";
+        field(p->second, second_type);
+    }
+    out.push_back(')');
+    return vor_str_from_cstr(out.c_str());
+}
+
+VStr* vor_tuple_to_str(const VTuple* t, long long type_mask, int arity) {
+    std::string out = "(";
+    if (t) {
+        for (int i = 0; i < t->len; ++i) {
+            if (i) out += ", ";
+            int type = (i < arity) ? (int)((type_mask >> (2 * i)) & 3) : 0;
+            long long raw = t->elems[i];
+            if (type == 1)
+                out += std::string(reinterpret_cast<const VStr*>(raw)->data,
+                                   reinterpret_cast<const VStr*>(raw)->len);
+            else if (type == 2) {
+                double d;
+                std::memcpy(&d, &raw, sizeof(d));
+                char buf[64];
+                format_double(buf, sizeof(buf), d);
+                out += buf;
+            } else
+                out += std::to_string(raw);
+        }
+    }
+    out.push_back(')');
+    return vor_str_from_cstr(out.c_str());
+}
+
 VList* vor_list_new(void) {
     VList* l = (VList*)xmalloc(sizeof(VList));
     l->hdr.refcount = 1;
@@ -429,6 +938,20 @@ void vor_list_set(VList* l, int idx, long long e) {
 long long vor_list_get(const VList* l, int idx) {
     if (idx < 0 || idx >= l->len) return 0;
     return l->elems[idx];
+}
+long long vor_list_get_checked(const VList* l, long long idx) {
+    if (!l || idx < 0 || idx >= l->len)
+        vor_throw_typed(vor_str_from_cstr("IndexError"),
+                        vor_str_from_cstr("List index out of range"));
+    return l->elems[idx];
+}
+VStr* vor_list_get_str_checked(const VList* l, long long idx) {
+    if (!l || idx < 0 || idx >= l->len)
+        vor_throw_typed(vor_str_from_cstr("IndexError"),
+                        vor_str_from_cstr("List index out of range"));
+    VStr* held = reinterpret_cast<VStr*>(l->elems[idx]);
+    if (!held) return vor_str_from_cstr("");
+    return vor_str_from_bytes(held->data, held->len);
 }
 // 字符串列表：按索引读取，返回一份独立拷贝（消费者自持引用，避免与列表共享生命周期）
 VStr* vor_list_get_str(const VList* l, int idx) {
@@ -467,6 +990,337 @@ long long vor_list_prod(const VList* l) {
     if (!l) return 1;
     for (int i = 0; i < l->len; ++i) p *= l->elems[i];
     return p;
+}
+
+static int list_clamp_index(long long idx, int len, bool allow_end) {
+    if (idx < 0) return 0;
+    long long upper = allow_end ? (long long)len : (long long)len - 1;
+    if (upper < 0) upper = 0;
+    if (idx > upper) idx = upper;
+    return (int)idx;
+}
+
+void vor_list_insert(VList* l, long long idx, long long e) {
+    if (!l) return;
+    int at = list_clamp_index(idx, l->len, true);
+    list_grow(l, l->len + 1);
+    for (int i = l->len; i > at; --i) l->elems[i] = l->elems[i - 1];
+    l->elems[at] = e;
+    ++l->len;
+}
+
+void vor_list_insert_repeat(VList* l, long long idx, long long e,
+                            long long count) {
+    if (!l || count <= 0) return;
+    int at = list_clamp_index(idx, l->len, true);
+    int old_len = l->len;
+    list_grow(l, old_len + (int)count);
+    for (int i = old_len; i > at; --i)
+        l->elems[i + (int)count - 1] = l->elems[i - 1];
+    for (long long i = 0; i < count; ++i) l->elems[at + i] = e;
+    l->len = old_len + (int)count;
+}
+
+void vor_list_erase(VList* l, long long lo, long long hi_inclusive) {
+    if (!l || l->len == 0) return;
+    int from = list_clamp_index(lo, l->len, false);
+    int to = list_clamp_index(hi_inclusive, l->len, false);
+    if (to < from) return;
+    if (to >= l->len) to = l->len - 1;
+    int removed = to - from + 1;
+    for (int i = from; i + removed < l->len; ++i)
+        l->elems[i] = l->elems[i + removed];
+    l->len -= removed;
+}
+
+void vor_list_clear(VList* l) {
+    if (l) l->len = 0;
+}
+
+void vor_list_replace_range(VList* l, long long lo, long long hi_inclusive,
+                            const VList* src) {
+    if (!l) return;
+    if (lo < 0) lo = 0;
+    if (hi_inclusive >= l->len) hi_inclusive = l->len - 1;
+    long long remove = (lo <= hi_inclusive) ? hi_inclusive - lo + 1 : 0;
+    long long add = src ? src->len : 0;
+    long long old_len = l->len;
+    long long new_len = old_len - remove + add;
+    if (lo > old_len) lo = old_len;
+    list_grow(l, (int)new_len);
+    // Move the tail once, then copy the replacement into the gap.
+    std::memmove(l->elems + lo + add, l->elems + lo + remove,
+                 sizeof(long long) *
+                     (size_t)(old_len - (lo + remove)));
+    if (add > 0)
+        std::memcpy(l->elems + lo, src->elems,
+                    sizeof(long long) * (size_t)add);
+    l->len = (int)new_len;
+}
+
+long long vor_list_replace_value(VList* l, long long old_value,
+                                 long long new_value) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i)
+        if (l->elems[i] == old_value) {
+            l->elems[i] = new_value;
+            ++n;
+        }
+    return n;
+}
+
+long long vor_list_replace_value_str(VList* l, const VStr* old_value,
+                                     VStr* new_value) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i) {
+        VStr* cur = reinterpret_cast<VStr*>(l->elems[i]);
+        if (vor_str_cmp(cur, old_value) == 0) {
+            l->elems[i] = reinterpret_cast<long long>(new_value);
+            ++n;
+        }
+    }
+    return n;
+}
+
+long long vor_list_replace_value_float(VList* l, double old_value,
+                                       double new_value) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i) {
+        double cur;
+        std::memcpy(&cur, &l->elems[i], sizeof(cur));
+        if (cur == old_value) {
+            std::memcpy(&l->elems[i], &new_value, sizeof(new_value));
+            ++n;
+        }
+    }
+    return n;
+}
+
+static std::mt19937& rng_state();
+
+void vor_list_shuffle_range(VList* l, long long lo, long long hi) {
+    if (!l || lo < 0) lo = 0;
+    if (hi > l->len) hi = l->len;
+    if (lo >= hi) return;
+    std::shuffle(l->elems + lo, l->elems + hi, rng_state());
+}
+
+void vor_list_reverse(VList* l) {
+    if (!l) return;
+    for (int i = 0, j = l->len - 1; i < j; ++i, --j) {
+        long long t = l->elems[i];
+        l->elems[i] = l->elems[j];
+        l->elems[j] = t;
+    }
+}
+
+long long vor_list_find(const VList* l, long long e) {
+    if (!l) return -1;
+    for (int i = 0; i < l->len; ++i)
+        if (l->elems[i] == e) return i;
+    return -1;
+}
+
+long long vor_list_count(const VList* l, long long e) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i)
+        if (l->elems[i] == e) ++n;
+    return n;
+}
+
+long long vor_list_remove(VList* l, long long e) {
+    if (!l) return 0;
+    for (int i = 0; i < l->len; ++i) {
+        if (l->elems[i] == e) {
+            vor_list_erase(l, i, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+VList* vor_list_slice(const VList* l, long long lo, long long hi_exclusive) {
+    VList* out = vor_list_new();
+    if (!l) return out;
+    long long n = l->len;
+    if (lo < 0) lo = 0;
+    if (hi_exclusive > n) hi_exclusive = n;
+    if (lo > n) lo = n;
+    if (hi_exclusive < lo) hi_exclusive = lo;
+    for (long long i = lo; i < hi_exclusive; ++i)
+        vor_list_push(out, l->elems[i]);
+    return out;
+}
+
+VList* vor_list_copy(const VList* l) {
+    if (!l) return vor_list_new();
+    return vor_list_slice(l, 0, l->len);
+}
+
+long long vor_list_sum_range(const VList* l, long long lo, long long hi) {
+    if (!l) return 0;
+    long long n = l->len;
+    if (lo < 0) lo = 0;
+    if (hi > n) hi = n;
+    if (lo > n) lo = n;
+    if (hi < lo) hi = lo;
+    long long s = 0;
+    for (long long i = lo; i < hi; ++i) s += l->elems[i];
+    return s;
+}
+
+long long vor_list_sum_float_as_int_range(const VList* l, long long lo,
+                                          long long hi) {
+    if (!l) return 0;
+    long long n = l->len;
+    if (lo < 0) lo = 0;
+    if (hi > n) hi = n;
+    if (lo > n) lo = n;
+    if (hi < lo) hi = lo;
+    long long s = 0;
+    for (long long i = lo; i < hi; ++i) {
+        double d;
+        std::memcpy(&d, &l->elems[i], sizeof(d));
+        s += (long long)d;
+    }
+    return s;
+}
+
+static void list_range_bounds(const VList* l, long long& lo, long long& hi) {
+    long long n = l ? l->len : 0;
+    if (lo < 0) lo = 0;
+    if (hi > n) hi = n;
+    if (lo > n) lo = n;
+    if (hi < lo) hi = lo;
+}
+
+double vor_list_mean_int_range(const VList* l, long long lo, long long hi) {
+    list_range_bounds(l, lo, hi);
+    if (hi <= lo) return 0.0;
+    long long s = 0;
+    for (long long i = lo; i < hi; ++i) s += l->elems[i];
+    return (double)s / (double)(hi - lo);
+}
+
+double vor_list_mean_float_range(const VList* l, long long lo, long long hi) {
+    list_range_bounds(l, lo, hi);
+    if (hi <= lo) return 0.0;
+    double s = 0.0;
+    for (long long i = lo; i < hi; ++i) {
+        double d;
+        std::memcpy(&d, &l->elems[i], sizeof(d));
+        s += d;
+    }
+    return s / (double)(hi - lo);
+}
+
+static bool list_str_equal(long long slot, const VStr* e) {
+    const VStr* held = reinterpret_cast<const VStr*>(slot);
+    if (!held || !e) return held == e;
+    if (held->len != e->len) return false;
+    return std::memcmp(held->data, e->data, (size_t)held->len) == 0;
+}
+
+long long vor_list_find_str(const VList* l, const VStr* e) {
+    if (!l) return -1;
+    for (int i = 0; i < l->len; ++i)
+        if (list_str_equal(l->elems[i], e)) return i;
+    return -1;
+}
+
+long long vor_list_count_str(const VList* l, const VStr* e) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i)
+        if (list_str_equal(l->elems[i], e)) ++n;
+    return n;
+}
+
+long long vor_list_remove_str(VList* l, const VStr* e) {
+    if (!l) return 0;
+    long long at = vor_list_find_str(l, e);
+    if (at < 0) return 0;
+    vor_list_erase(l, at, at);
+    return 1;
+}
+
+static double list_float_slot(const VList* l, int i) {
+    double d;
+    std::memcpy(&d, &l->elems[i], sizeof(d));
+    return d;
+}
+
+long long vor_list_find_float(const VList* l, double e) {
+    if (!l) return -1;
+    for (int i = 0; i < l->len; ++i)
+        if (list_float_slot(l, i) == e) return i;
+    return -1;
+}
+
+long long vor_list_count_float(const VList* l, double e) {
+    if (!l) return 0;
+    long long n = 0;
+    for (int i = 0; i < l->len; ++i)
+        if (list_float_slot(l, i) == e) ++n;
+    return n;
+}
+
+long long vor_list_remove_float(VList* l, double e) {
+    if (!l) return 0;
+    long long at = vor_list_find_float(l, e);
+    if (at < 0) return 0;
+    vor_list_erase(l, at, at);
+    return 1;
+}
+
+VList* vor_range_i64(long long start, long long end, long long step) {
+    if (step == 0)
+        vor_throw_str(vor_str_from_cstr("range step cannot be 0"));
+    VList* out = vor_list_new();
+    if (step > 0) {
+        for (long long i = start; i < end; i += step) vor_list_push(out, i);
+    } else {
+        for (long long i = start; i > end; i += step) vor_list_push(out, i);
+    }
+    return out;
+}
+
+long long vor_stack_pop(VList* s) {
+    if (!s || s->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty stack"));
+    long long v = s->elems[s->len - 1];
+    --s->len;
+    return v;
+}
+
+long long vor_stack_top(const VList* s) {
+    if (!s || s->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty stack"));
+    return s->elems[s->len - 1];
+}
+
+long long vor_queue_pop(VList* q) {
+    if (!q || q->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty queue"));
+    long long v = q->elems[0];
+    vor_list_erase(q, 0, 0);
+    return v;
+}
+
+long long vor_queue_front(const VList* q) {
+    if (!q || q->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty queue"));
+    return q->elems[0];
+}
+
+long long vor_queue_back(const VList* q) {
+    if (!q || q->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty queue"));
+    return q->elems[q->len - 1];
 }
 
 // ========== 字典 ==========
@@ -559,6 +1413,22 @@ void vor_dict_set_str_vstr(VDict* d, VStr* key, VStr* val) {
         d->entries[i].vint = 0;
     d->entries[i].vint = 0;
 }
+void vor_dict_set_int_vstr(VDict* d, long long key, VStr* val) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i < 0) {
+        dict_grow(d, d->len + 1);
+        i = d->len++;
+        d->entries[i].kkind = VK_INT;
+        d->entries[i].kint = key;
+        d->entries[i].kstr = nullptr;
+    } else if (d->entries[i].vkind == VK_STR)
+        vor_obj_release(d->entries[i].vstr);
+    d->entries[i].vkind = VK_STR;
+    d->entries[i].vstr = val;
+    if (val)
+        vor_obj_retain(val);
+    d->entries[i].vint = 0;
+}
 long long vor_dict_get_int(VDict* d, long long key) {
     int i = find_key(d, VK_INT, key, nullptr);
     if (i < 0) return 0;
@@ -581,16 +1451,342 @@ VStr* vor_dict_get_str_vstr(VDict* d, VStr* key) {
     if (i < 0) return nullptr;
     return d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
 }
+
+// Checked accessors for subscript reads: a missing key raises instead of
+// silently yielding zero.
+long long vor_dict_get_int_checked(VDict* d, long long key) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i < 0)
+        vor_throw_typed(vor_str_from_cstr("KeyError"),
+                        vor_str_from_cstr("Key not found"));
+    return d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+}
+
+long long vor_dict_get_str_checked(VDict* d, VStr* key) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i < 0)
+        vor_throw_typed(vor_str_from_cstr("KeyError"),
+                        vor_str_from_cstr("Key not found"));
+    return d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+}
+
+VStr* vor_dict_get_int_vstr_checked(VDict* d, long long key) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i < 0)
+        vor_throw_typed(vor_str_from_cstr("KeyError"),
+                        vor_str_from_cstr("Key not found"));
+    return d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+}
+
+VStr* vor_dict_get_str_vstr_checked(VDict* d, VStr* key) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i < 0)
+        vor_throw_typed(vor_str_from_cstr("KeyError"),
+                        vor_str_from_cstr("Key not found"));
+    return d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+}
 int vor_dict_contains_int(VDict* d, long long key) {
     return find_key(d, VK_INT, key, nullptr) >= 0;
 }
 int vor_dict_contains_str(VDict* d, VStr* key) {
     return key && find_key(d, VK_STR, 0, key) >= 0;
 }
+
+static void dict_release_entry(VDictEntry* e) {
+    if (e->kkind == VK_STR && e->kstr) vor_obj_release(e->kstr);
+    if (e->vkind == VK_STR && e->vstr) vor_obj_release(e->vstr);
+}
+
+static int dict_erase_at(VDict* d, int i) {
+    if (!d || i < 0 || i >= d->len) return 0;
+    dict_release_entry(&d->entries[i]);
+    for (int j = i; j + 1 < d->len; ++j) d->entries[j] = d->entries[j + 1];
+    --d->len;
+    return 1;
+}
+
+int vor_dict_erase_int(VDict* d, long long key) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    return dict_erase_at(d, i);
+}
+
+int vor_dict_erase_str(VDict* d, VStr* key) {
+    if (!key) return 0;
+    int i = find_key(d, VK_STR, 0, key);
+    return dict_erase_at(d, i);
+}
+
+static long long dict_missing_key() {
+    vor_throw_str(vor_str_from_cstr("Key not found"));
+}
+
+long long vor_dict_pop_int(VDict* d, long long key, int has_default,
+                           long long def) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i < 0) {
+        if (has_default) return def;
+        dict_missing_key();
+    }
+    long long v = d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+    dict_erase_at(d, i);
+    return v;
+}
+
+long long vor_dict_pop_str(VDict* d, VStr* key, int has_default,
+                           long long def) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i < 0) {
+        if (has_default) return def;
+        dict_missing_key();
+    }
+    long long v = d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+    dict_erase_at(d, i);
+    return v;
+}
+
+VStr* vor_dict_pop_int_vstr(VDict* d, long long key, int has_default,
+                            VStr* def) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i < 0) {
+        if (has_default) return def;
+        dict_missing_key();
+    }
+    VStr* v = d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+    if (v) vor_obj_retain(v);
+    dict_erase_at(d, i);
+    return v;
+}
+
+VStr* vor_dict_pop_str_vstr(VDict* d, VStr* key, int has_default,
+                            VStr* def) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i < 0) {
+        if (has_default) return def;
+        dict_missing_key();
+    }
+    VStr* v = d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+    if (v) vor_obj_retain(v);
+    dict_erase_at(d, i);
+    return v;
+}
+
+long long vor_dict_setdefault_int_int(VDict* d, long long key,
+                                      long long def) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i >= 0) return d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+    vor_dict_set_int(d, key, def);
+    return def;
+}
+
+long long vor_dict_setdefault_str_int(VDict* d, VStr* key, long long def) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i >= 0) return d->entries[i].vkind == VK_INT ? d->entries[i].vint : 0;
+    vor_dict_set_str(d, key, def);
+    return def;
+}
+
+VStr* vor_dict_setdefault_int_vstr(VDict* d, long long key, VStr* def) {
+    int i = find_key(d, VK_INT, key, nullptr);
+    if (i >= 0)
+        return d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+    vor_dict_set_int_vstr(d, key, def);
+    return def;
+}
+
+VStr* vor_dict_setdefault_str_vstr(VDict* d, VStr* key, VStr* def) {
+    int i = key ? find_key(d, VK_STR, 0, key) : -1;
+    if (i >= 0)
+        return d->entries[i].vkind == VK_STR ? d->entries[i].vstr : nullptr;
+    vor_dict_set_str_vstr(d, key, def);
+    return def;
+}
+
+VList* vor_dict_keys_int(const VDict* d) {
+    VList* out = vor_list_new();
+    if (d)
+        for (int i = 0; i < d->len; ++i)
+            if (d->entries[i].kkind == VK_INT)
+                vor_list_push(out, d->entries[i].kint);
+    return out;
+}
+
+VList* vor_dict_keys_str(const VDict* d) {
+    VList* out = vor_list_new();
+    if (d)
+        for (int i = 0; i < d->len; ++i)
+            if (d->entries[i].kkind == VK_STR) {
+                VStr* s = d->entries[i].kstr;
+                vor_obj_retain(s);
+                vor_list_push(out, reinterpret_cast<long long>(s));
+            }
+    return out;
+}
+
+VList* vor_dict_values_int(const VDict* d) {
+    VList* out = vor_list_new();
+    if (d)
+        for (int i = 0; i < d->len; ++i)
+            if (d->entries[i].vkind == VK_INT)
+                vor_list_push(out, d->entries[i].vint);
+    return out;
+}
+
+VList* vor_dict_values_str(const VDict* d) {
+    VList* out = vor_list_new();
+    if (d)
+        for (int i = 0; i < d->len; ++i)
+            if (d->entries[i].vkind == VK_STR) {
+                VStr* s = d->entries[i].vstr;
+                vor_obj_retain(s);
+                vor_list_push(out, reinterpret_cast<long long>(s));
+            }
+    return out;
+}
+
+VList* vor_dict_items(const VDict* d, int key_str, int value_str) {
+    VList* out = vor_list_new();
+    if (d) {
+        for (int i = 0; i < d->len; ++i) {
+            const VDictEntry& e = d->entries[i];
+            long long k = key_str ? reinterpret_cast<long long>(e.kstr)
+                                  : e.kint;
+            long long v = value_str ? reinterpret_cast<long long>(e.vstr)
+                                    : e.vint;
+            VPair* p = vor_pair_new(k, v);
+            if (key_str) vor_obj_retain(e.kstr);
+            if (value_str) vor_obj_retain(e.vstr);
+            vor_list_push(out, reinterpret_cast<long long>(p));
+        }
+    }
+    return out;
+}
+
+VPair* vor_dict_popitem(VDict* d) {
+    if (!d || d->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty dict"));
+    VDictEntry e = d->entries[d->len - 1];
+    VPair* p = vor_pair_new(
+        e.kkind == VK_STR ? reinterpret_cast<long long>(e.kstr) : e.kint,
+        e.vkind == VK_STR ? reinterpret_cast<long long>(e.vstr) : e.vint);
+    if (e.kkind == VK_STR) vor_obj_retain(e.kstr);
+    if (e.vkind == VK_STR) vor_obj_retain(e.vstr);
+    dict_erase_at(d, d->len - 1);
+    return p;
+}
+
+VDict* vor_dict_fromkeys_int(const VList* keys, long long def) {
+    VDict* d = vor_dict_new();
+    if (keys)
+        for (int i = 0; i < keys->len; ++i)
+            vor_dict_set_int(d, keys->elems[i], def);
+    return d;
+}
+
+VDict* vor_dict_fromkeys_str(const VList* keys, VStr* def) {
+    VDict* d = vor_dict_new();
+    if (keys)
+        for (int i = 0; i < keys->len; ++i) {
+            VStr* k = reinterpret_cast<VStr*>(keys->elems[i]);
+            vor_dict_set_str_vstr(d, k, def);
+        }
+    return d;
+}
+
+VDict* vor_dict_from_pairs(const VList* items, int key_str, int value_str) {
+    VDict* d = vor_dict_new();
+    if (items) {
+        for (int i = 0; i < items->len; ++i) {
+            long long raw = items->elems[i];
+            if (!raw) continue;
+            VObject* hdr = reinterpret_cast<VObject*>(raw);
+            long long kraw = 0, vraw = 0;
+            if (hdr->tag == 5) {  // pair
+                VPair* p = reinterpret_cast<VPair*>(raw);
+                kraw = p->first;
+                vraw = p->second;
+            } else if (hdr->tag == 4) {  // tuple
+                VTuple* t = reinterpret_cast<VTuple*>(raw);
+                if (t->len < 2) continue;
+                kraw = t->elems[0];
+                vraw = t->elems[1];
+            } else {
+                continue;
+            }
+            if (key_str) {
+                VStr* k = reinterpret_cast<VStr*>(kraw);
+                if (value_str)
+                    vor_dict_set_str_vstr(d, k,
+                                          reinterpret_cast<VStr*>(vraw));
+                else
+                    vor_dict_set_str(d, k, vraw);
+            } else {
+                if (value_str)
+                    vor_dict_set_int_vstr(d, kraw,
+                                          reinterpret_cast<VStr*>(vraw));
+                else
+                    vor_dict_set_int(d, kraw, vraw);
+            }
+        }
+    }
+    return d;
+}
+
+
+
+void vor_dict_clear(VDict* d) {
+    if (!d) return;
+    for (int i = 0; i < d->len; ++i) dict_release_entry(&d->entries[i]);
+    d->len = 0;
+}
+
+VDict* vor_dict_copy(const VDict* d) {
+    VDict* out = vor_dict_new();
+    if (!d) return out;
+    for (int i = 0; i < d->len; ++i) {
+        const VDictEntry& e = d->entries[i];
+        if (e.kkind == VK_INT) {
+            if (e.vkind == VK_STR)
+                vor_dict_set_int_vstr(out, e.kint, e.vstr);
+            else
+                vor_dict_set_int(out, e.kint, e.vint);
+        } else {
+            if (e.vkind == VK_STR)
+                vor_dict_set_str_vstr(out, e.kstr, e.vstr);
+            else
+                vor_dict_set_str(out, e.kstr, e.vint);
+        }
+    }
+    return out;
+}
+
+void vor_dict_update(VDict* dst, const VDict* src) {
+    if (!dst || !src) return;
+    for (int i = 0; i < src->len; ++i) {
+        const VDictEntry& e = src->entries[i];
+        if (e.kkind == VK_INT) {
+            if (e.vkind == VK_STR)
+                vor_dict_set_int_vstr(dst, e.kint, e.vstr);
+            else
+                vor_dict_set_int(dst, e.kint, e.vint);
+        } else {
+            if (e.vkind == VK_STR)
+                vor_dict_set_str_vstr(dst, e.kstr, e.vstr);
+            else
+                vor_dict_set_str(dst, e.kstr, e.vint);
+        }
+    }
+}
+
 int vor_dict_int_key_count(const VDict* d) {
     int c = 0;
     for (int i = 0; i < d->len; ++i)
         if (d->entries[i].kkind == VK_INT) c++;
+    return c;
+}
+int vor_dict_str_key_count(const VDict* d) {
+    int c = 0;
+    for (int i = 0; i < d->len; ++i)
+        if (d->entries[i].kkind == VK_STR) c++;
     return c;
 }
 long long vor_dict_int_key_at(const VDict* d, int j) {
@@ -599,6 +1795,13 @@ long long vor_dict_int_key_at(const VDict* d, int j) {
             if (j-- == 0) return d->entries[i].kint;
         }
     return 0;
+}
+VStr* vor_dict_str_key_at(const VDict* d, int j) {
+    for (int i = 0; i < d->len; ++i)
+        if (d->entries[i].kkind == VK_STR) {
+            if (j-- == 0) return d->entries[i].kstr;
+        }
+    return nullptr;
 }
 // Print a dict in a deterministic key order (int keys first, then string keys)
 // so compiled output matches the interpreter byte for byte.
@@ -641,6 +1844,40 @@ void vor_print_dict(VDict* d) {
     std::fputc('}', stdout);
 }
 
+VStr* vor_dict_to_str(const VDict* d) {
+    std::string out;
+    if (!d) return vor_str_from_cstr("{}");
+    std::vector<int> order((size_t)d->len);
+    for (int i = 0; i < d->len; ++i) order[(size_t)i] = i;
+    std::sort(order.begin(), order.end(), [d](int a, int b) {
+        const VDictEntry& x = d->entries[a];
+        const VDictEntry& y = d->entries[b];
+        if (x.kkind != y.kkind) return x.kkind < y.kkind;
+        if (x.kkind == VK_STR) {
+            const char* xs = x.kstr ? x.kstr->data : "";
+            const char* ys = y.kstr ? y.kstr->data : "";
+            return std::strcmp(xs, ys) < 0;
+        }
+        return x.kint < y.kint;
+    });
+    out.push_back('{');
+    for (size_t j = 0; j < order.size(); ++j) {
+        if (j) out += ", ";
+        const VDictEntry& e = d->entries[order[j]];
+        if (e.kkind == VK_STR)
+            repr_append_escaped(out, e.kstr);
+        else
+            out += std::to_string(e.kint);
+        out += ": ";
+        if (e.vkind == VK_STR)
+            repr_append_escaped(out, e.vstr);
+        else
+            out += std::to_string(e.vint);
+    }
+    out.push_back('}');
+    return vor_str_from_cstr(out.c_str());
+}
+
 // ========== 集合（复用 VList + 去重，元素 int）==========
 int vor_set_contains(const VList* s, long long e) {
     if (!s) return 0;
@@ -650,7 +1887,9 @@ int vor_set_contains(const VList* s, long long e) {
 }
 void vor_set_add(VList* s, long long e) {
     if (!s || vor_set_contains(s, e)) return;
-    vor_list_push(s, e);
+    int at = 0;
+    while (at < s->len && s->elems[at] < e) ++at;
+    vor_list_insert(s, at, e);
 }
 void vor_set_remove(VList* s, long long e) {
     if (!s) return;
@@ -668,6 +1907,112 @@ VList* vor_set_from_list(const VList* l) {
         for (int i = 0; i < l->len; ++i) vor_set_add(s, l->elems[i]);
     return s;
 }
+
+long long vor_set_min(const VList* s) {
+    if (!s || s->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty set"));
+    return s->elems[0];
+}
+
+long long vor_set_max(const VList* s) {
+    if (!s || s->len == 0)
+        vor_throw_str(vor_str_from_cstr("Empty set"));
+    return s->elems[s->len - 1];
+}
+
+long long vor_set_lower_bound(const VList* s, long long e) {
+    if (!s) vor_throw_str(vor_str_from_cstr("lower_bound: no such element"));
+    int lo = 0, hi = s->len;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (s->elems[mid] < e)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo >= s->len)
+        vor_throw_str(vor_str_from_cstr("lower_bound: no such element"));
+    return s->elems[lo];
+}
+
+long long vor_set_upper_bound(const VList* s, long long e) {
+    if (!s) vor_throw_str(vor_str_from_cstr("upper_bound: no such element"));
+    int lo = 0, hi = s->len;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (s->elems[mid] <= e)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo >= s->len)
+        vor_throw_str(vor_str_from_cstr("upper_bound: no such element"));
+    return s->elems[lo];
+}
+
+long long vor_set_count(const VList* s, long long e) {
+    return vor_set_contains(s, e) ? 1 : 0;
+}
+
+VList* vor_set_copy(const VList* s) {
+    VList* out = vor_list_new();
+    if (s)
+        for (int i = 0; i < s->len; ++i) vor_set_add(out, s->elems[i]);
+    return out;
+}
+
+VList* vor_set_union(const VList* a, const VList* b) {
+    VList* out = vor_set_copy(a);
+    if (b)
+        for (int i = 0; i < b->len; ++i) vor_set_add(out, b->elems[i]);
+    return out;
+}
+
+VList* vor_set_intersection(const VList* a, const VList* b) {
+    VList* out = vor_list_new();
+    if (a)
+        for (int i = 0; i < a->len; ++i)
+            if (vor_set_contains(b, a->elems[i]))
+                vor_set_add(out, a->elems[i]);
+    return out;
+}
+
+VList* vor_set_difference(const VList* a, const VList* b) {
+    VList* out = vor_list_new();
+    if (a)
+        for (int i = 0; i < a->len; ++i)
+            if (!vor_set_contains(b, a->elems[i]))
+                vor_set_add(out, a->elems[i]);
+    return out;
+}
+
+VList* vor_set_symmetric_difference(const VList* a, const VList* b) {
+    VList* out = vor_set_difference(a, b);
+    if (b)
+        for (int i = 0; i < b->len; ++i)
+            if (!vor_set_contains(a, b->elems[i]))
+                vor_set_add(out, b->elems[i]);
+    return out;
+}
+
+int vor_set_is_subset(const VList* a, const VList* b) {
+    if (!a) return 1;
+    for (int i = 0; i < a->len; ++i)
+        if (!vor_set_contains(b, a->elems[i])) return 0;
+    return 1;
+}
+
+int vor_set_is_superset(const VList* a, const VList* b) {
+    return vor_set_is_subset(b, a);
+}
+
+int vor_set_is_disjoint(const VList* a, const VList* b) {
+    if (!a) return 1;
+    for (int i = 0; i < a->len; ++i)
+        if (vor_set_contains(b, a->elems[i])) return 0;
+    return 1;
+}
+
 void vor_print_set(const VList* s) {
     if (!s) {
         std::fputs("{}", stdout);
@@ -693,12 +2038,98 @@ VPair* vor_pair_new(long long a, long long b) {
 }
 long long vor_pair_first(const VPair* p) { return p ? p->first : 0; }
 long long vor_pair_second(const VPair* p) { return p ? p->second : 0; }
+void vor_pair_swap(VPair* a, VPair* b) {
+    if (!a || !b || a == b) return;
+    long long tf = a->first;
+    long long ts = a->second;
+    a->first = b->first;
+    a->second = b->second;
+    b->first = tf;
+    b->second = ts;
+}
 void vor_print_pair(const VPair* p) {
     if (!p) {
         std::fputs("(0, 0)", stdout);
         return;
     }
     std::fprintf(stdout, "(%lld, %lld)", p->first, p->second);
+}
+
+static void print_typed_box(long long raw, int type) {
+    if (type == 1) {
+        vor_print_str(reinterpret_cast<VStr*>(raw));
+    } else if (type == 2) {
+        double d;
+        std::memcpy(&d, &raw, sizeof(d));
+        char buf[64];
+        format_double(buf, sizeof(buf), d);
+        std::fputs(buf, stdout);
+    } else {
+        std::fprintf(stdout, "%lld", raw);
+    }
+}
+
+void vor_print_pair_typed(const VPair* p, int first_type, int second_type) {
+    if (!p) {
+        std::fputs("(None, None)", stdout);
+        return;
+    }
+    std::fputc('(', stdout);
+    print_typed_box(p->first, first_type);
+    std::fputs(", ", stdout);
+    print_typed_box(p->second, second_type);
+    std::fputc(')', stdout);
+}
+
+void vor_print_pair_list(const VList* l, int first_type, int second_type) {
+    if (!l) {
+        std::fputs("[]", stdout);
+        return;
+    }
+    std::fputc('[', stdout);
+    for (int i = 0; i < l->len; ++i) {
+        if (i) std::fputs(", ", stdout);
+        vor_print_pair_typed(reinterpret_cast<VPair*>(l->elems[i]),
+                             first_type, second_type);
+    }
+    std::fputc(']', stdout);
+}
+
+void vor_print_tuple_list(const VList* l, long long type_mask, int arity) {
+    if (!l) {
+        std::fputs("[]", stdout);
+        return;
+    }
+    std::fputc('[', stdout);
+    for (int i = 0; i < l->len; ++i) {
+        if (i) std::fputs(", ", stdout);
+        VTuple* t = reinterpret_cast<VTuple*>(l->elems[i]);
+        std::fputc('(', stdout);
+        for (int j = 0; j < arity; ++j) {
+            if (j) std::fputs(", ", stdout);
+            int type = (int)((type_mask >> (2 * j)) & 3);
+            print_typed_box(vor_tuple_at(t, j), type);
+        }
+        std::fputc(')', stdout);
+    }
+    std::fputc(']', stdout);
+}
+
+VList* vor_zip_lists(VList** columns, long long ncols) {
+    VList* out = vor_list_new();
+    if (!columns || ncols <= 0) return out;
+    int min_len = columns[0] ? columns[0]->len : 0;
+    for (long long c = 1; c < ncols; ++c) {
+        int n = columns[c] ? columns[c]->len : 0;
+        if (n < min_len) min_len = n;
+    }
+    for (int i = 0; i < min_len; ++i) {
+        VTuple* t = vor_tuple_new((int)ncols);
+        for (long long c = 0; c < ncols; ++c)
+            vor_tuple_set(t, (int)c, columns[c]->elems[i]);
+        vor_list_push(out, reinterpret_cast<long long>(t));
+    }
+    return out;
 }
 
 // ========== 元组 ==========
@@ -728,7 +2159,21 @@ long long vor_tuple_at(const VTuple* t, long long idx) {
     if (!t || idx < 0 || idx >= t->len) return 0;
     return t->elems[idx];
 }
+long long vor_tuple_at_checked(const VTuple* t, long long idx) {
+    if (!t || idx < 0 || idx >= t->len)
+        vor_throw_typed(vor_str_from_cstr("IndexError"),
+                        vor_str_from_cstr("Tuple index out of range"));
+    return t->elems[idx];
+}
 int vor_tuple_len(const VTuple* t) { return t ? t->len : 0; }
+void vor_tuple_swap(VTuple* a, VTuple* b) {
+    if (!a || !b || a == b || a->len != b->len) return;
+    for (int i = 0; i < a->len; ++i) {
+        long long tmp = a->elems[i];
+        a->elems[i] = b->elems[i];
+        b->elems[i] = tmp;
+    }
+}
 void vor_print_tuple(const VTuple* t) {
     if (!t) {
         std::fputs("()", stdout);
@@ -810,7 +2255,14 @@ void vor_obj_set(VObj* o, const char* name, long long v) {
 void vor_print_str(VStr* s) {
     if (s) std::fwrite(s->data, 1, (size_t)s->len, stdout);
 }
+void vor_print_bin(VBin* b) {
+    if (b && b->len > 0)
+        std::fwrite(b->data, 1, static_cast<size_t>(b->len), stdout);
+}
 void vor_print_i64(long long v) { std::fprintf(stdout, "%lld", v); }
+void vor_print_u64(unsigned long long v) {
+    std::fprintf(stdout, "%llu", v);
+}
 void vor_print_double(double v) {
     char buf[64];
     format_double(buf, sizeof(buf), v);
@@ -925,6 +2377,23 @@ long long vor_mod_i64(long long a, long long b) {
     long long r = a % b;
     if ((b > 0 && r < 0) || (b < 0 && r > 0)) r += b;
     return r;
+}
+unsigned long long vor_floordiv_u64(unsigned long long a,
+                                    unsigned long long b) {
+    if (b == 0) {
+        vor_throw_typed(vor_str_from_cstr("ZeroDivisionError"),
+                        vor_str_from_cstr("Division by zero"));
+        return 0;
+    }
+    return a / b;
+}
+unsigned long long vor_mod_u64(unsigned long long a, unsigned long long b) {
+    if (b == 0) {
+        vor_throw_typed(vor_str_from_cstr("ZeroDivisionError"),
+                        vor_str_from_cstr("Modulo by zero"));
+        return 0;
+    }
+    return a % b;
 }
 
 long long vor_isinf(double a) { return std::isinf(a) ? 1 : 0; }
@@ -1305,6 +2774,15 @@ void vor_thread_join(void* h) {
     RT_Thread* t = (RT_Thread*)h;
     if (t && t->th.joinable()) t->th.join();
 }
+void vor_thread_detach(void* h) {
+    RT_Thread* t = (RT_Thread*)h;
+    if (t && t->th.joinable()) t->th.detach();
+}
+VStr* vor_thread_id(void) {
+    std::ostringstream oss;
+    oss << std::this_thread::get_id();
+    return vor_str_from_cstr(oss.str().c_str());
+}
 void vor_thread_yield(void) { std::this_thread::yield(); }
 void vor_thread_sleep(long long ms) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -1332,6 +2810,11 @@ void vor_thread_atomic_set(void* a, long long v) {
 }
 long long vor_thread_atomic_add(void* a, long long v) {
     return a ? ((RT_Atomic*)a)->v.fetch_add(v) : 0;
+}
+int vor_thread_atomic_cas(void* a, long long expected, long long desired) {
+    if (!a) return 0;
+    return ((RT_Atomic*)a)->v.compare_exchange_strong(expected, desired) ? 1
+                                                                        : 0;
 }
 
 // ---- 通道（int 负载子集，P4） ----
@@ -1371,6 +2854,35 @@ long long vor_thread_channel_recv(void* h) {
     c->q.pop();
     c->cv.notify_one();
     return v;
+}
+struct RT_Optional {
+    long long value = 0;
+};
+void* vor_optional_from_i64(long long v) {
+    RT_Optional* o = new RT_Optional();
+    o->value = v;
+    return o;
+}
+void* vor_thread_channel_try_recv(void* h) {
+    RT_Channel* c = (RT_Channel*)h;
+    if (!c) return nullptr;
+    std::lock_guard<std::mutex> lk(c->mtx);
+    if (c->q.empty()) return nullptr;
+    long long v = c->q.front();
+    c->q.pop();
+    c->cv.notify_one();
+    return vor_optional_from_i64(v);
+}
+long long vor_optional_get(void* o) {
+    return o ? ((RT_Optional*)o)->value : 0;
+}
+VStr* vor_optional_to_str(void* o) {
+    if (!o) return vor_str_from_cstr("None");
+    return vor_i64_to_str(((RT_Optional*)o)->value);
+}
+void vor_optional_print(void* o) {
+    VStr* s = vor_optional_to_str(o);
+    vor_print_str(s);
 }
 void vor_thread_channel_close(void* h) {
     RT_Channel* c = (RT_Channel*)h;
@@ -2620,6 +4132,258 @@ VStr* vor_json_stringify_bool(int b) {
     return vor_str_from_cstr(b ? "true" : "false");
 }
 
+// ---- Recursive JSON support -------------------------------------------------
+// The compiler represents a parsed JSON value by its canonical JSON text.
+// This keeps nested objects/arrays lossless without a dynamic tagged union.
+
+static bool json_ws(const std::string& s, size_t& i) {
+    while (i < s.size() &&
+           (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
+        ++i;
+    return true;
+}
+
+static bool json_skip_value_full(const std::string& s, size_t& i) {
+    json_ws(s, i);
+    if (i >= s.size()) return false;
+    if (s[i] == '"') {
+        std::string out;
+        return json_parse_str_at_(s, i, out);
+    }
+    if (s[i] == '{') {
+        ++i;
+        json_ws(s, i);
+        if (i < s.size() && s[i] == '}') {
+            ++i;
+            return true;
+        }
+        while (i < s.size()) {
+            std::string key;
+            if (!json_parse_str_at_(s, i, key)) return false;
+            json_ws(s, i);
+            if (i >= s.size() || s[i] != ':') return false;
+            ++i;
+            if (!json_skip_value_full(s, i)) return false;
+            json_ws(s, i);
+            if (i < s.size() && s[i] == ',') {
+                ++i;
+                continue;
+            }
+            if (i < s.size() && s[i] == '}') {
+                ++i;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (s[i] == '[') {
+        ++i;
+        json_ws(s, i);
+        if (i < s.size() && s[i] == ']') {
+            ++i;
+            return true;
+        }
+        while (i < s.size()) {
+            if (!json_skip_value_full(s, i)) return false;
+            json_ws(s, i);
+            if (i < s.size() && s[i] == ',') {
+                ++i;
+                continue;
+            }
+            if (i < s.size() && s[i] == ']') {
+                ++i;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    size_t start = i;
+    while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']' &&
+           s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r')
+        ++i;
+    if (i == start) return false;
+    std::string lit = s.substr(start, i - start);
+    return lit == "true" || lit == "false" || lit == "null" ||
+           json_str_to_ll(vor_str_from_cstr(lit.c_str())) != 0 ||
+           lit == "0" || lit.find_first_of("0123456789") != std::string::npos;
+}
+
+VStr* vor_json_parse(VStr* s) {
+    std::string src = vstr_str(s);
+    size_t i = 0;
+    if (!json_skip_value_full(src, i))
+        throw_rt("json.parse: invalid JSON value");
+    json_ws(src, i);
+    if (i != src.size()) throw_rt("json.parse: trailing characters");
+    return vor_str_from_bytes(src.data(), (int)src.size());
+}
+
+VStr* vor_json_stringify(VStr* s) {
+    // Already JSON text (a parsed value) or a string scalar? Callers that
+    // intend a plain string use vor_json_stringify_str directly.
+    return s ? s : vor_str_from_cstr("null");
+}
+
+static std::string json_list_to_text(VList* l, const char* type_mask) {
+    std::string out = "[";
+    if (l) {
+        for (int i = 0; i < l->len; ++i) {
+            if (i) out += ",";
+            int kind = type_mask ? type_mask[i] : 0;
+            if (kind == 1) {
+                VStr* s = reinterpret_cast<VStr*>(l->elems[i]);
+                VStr* q = vor_json_stringify_str(s);
+                out += vstr_str(q);
+            } else if (kind == 2) {
+                double d;
+                std::memcpy(&d, &l->elems[i], sizeof(d));
+                VStr* q = vor_json_stringify_float(d);
+                out += vstr_str(q);
+            } else {
+                out += std::to_string(l->elems[i]);
+            }
+        }
+    }
+    return out + "]";
+}
+
+VStr* vor_json_stringify_list(VList* l) {
+    return vor_str_from_cstr(json_list_to_text(l, nullptr).c_str());
+}
+
+VStr* vor_json_stringify_list_typed(VList* l, const unsigned char* kinds,
+                                    long long n) {
+    std::string out = "[";
+    long long count = l ? l->len : 0;
+    for (long long i = 0; i < count; ++i) {
+        if (i) out += ",";
+        int kind = (kinds && i < n) ? kinds[i] : 0;
+        if (kind == 1) {
+            VStr* s = reinterpret_cast<VStr*>(l->elems[i]);
+            VStr* q = vor_json_stringify_str(s);
+            out += vstr_str(q);
+        } else if (kind == 2) {
+            double d;
+            std::memcpy(&d, &l->elems[i], sizeof(d));
+            VStr* q = vor_json_stringify_float(d);
+            out += vstr_str(q);
+        } else if (kind == 3) {
+            out += "null";
+        } else if (kind == 4) {
+            out += l->elems[i] ? "true" : "false";
+        } else {
+            out += std::to_string(l->elems[i]);
+        }
+    }
+    out += "]";
+    return vor_str_from_cstr(out.c_str());
+}
+
+VStr* vor_json_stringify_dict(VDict* d) {
+    std::string out = "{";
+    if (d) {
+        for (int i = 0; i < d->len; ++i) {
+            if (i) out += ",";
+            const VDictEntry& e = d->entries[i];
+            VStr* key = e.kkind == VK_STR
+                            ? e.kstr
+                            : vor_i64_to_str(e.kint);
+            VStr* qk = vor_json_stringify_str(key);
+            out += vstr_str(qk);
+            out += ":";
+            if (e.vkind == VK_STR) {
+                // String entries are emitted as JSON strings. Parsed nested
+                // JSON text is marked separately by the compiler when needed.
+                VStr* qv = vor_json_stringify_str(e.vstr);
+                out += vstr_str(qv);
+            } else {
+                out += std::to_string(e.vint);
+            }
+        }
+    }
+    out += "}";
+    return vor_str_from_cstr(out.c_str());
+}
+
+static std::string json_canonicalize(const std::string& raw) {
+    // Compact object/array whitespace outside strings so json.get returns the
+    // same textual shape as the interpreter's recursive serializer.
+    std::string out;
+    bool in_str = false, escape = false;
+    for (char ch : raw) {
+        if (in_str) {
+            out.push_back(ch);
+            if (escape)
+                escape = false;
+            else if (ch == '\\')
+                escape = true;
+            else if (ch == '"')
+                in_str = false;
+            continue;
+        }
+        if (ch == '"') {
+            in_str = true;
+            out.push_back(ch);
+        } else if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+int vor_json_is_null(VStr* s) {
+    return s && vstr_str(s) == "null" ? 1 : 0;
+}
+
+int vor_json_eq(VStr* a, VStr* b) {
+    if (a == b) return 1;
+    if (!a || !b) return 0;
+    return vstr_str(a) == vstr_str(b) ? 1 : 0;
+}
+
+VStr* vor_json_get_path(VStr* s, VStr* key) {
+    // For object values return the raw JSON text of the member, preserving
+    // nested arrays/objects. Scalar strings are returned decoded.
+    std::string src = vstr_str(s);
+    std::string k = key ? vstr_str(key) : std::string();
+    size_t i = 0;
+    json_ws(src, i);
+    if (i >= src.size() || src[i] != '{')
+        return vor_str_from_cstr("");
+    ++i;
+    while (i < src.size()) {
+        json_ws(src, i);
+        std::string member;
+        if (!json_parse_str_at_(src, i, member)) break;
+        json_ws(src, i);
+        if (i >= src.size() || src[i] != ':') break;
+        ++i;
+        json_ws(src, i);
+        size_t start = i;
+        if (!json_skip_value_full(src, i)) break;
+        if (member == k) {
+            std::string raw = src.substr(start, i - start);
+            if (!raw.empty() && raw[0] == '"') {
+                size_t j = 0;
+                std::string decoded;
+                if (json_parse_str_at_(raw, j, decoded))
+                    return vor_str_from_cstr(decoded.c_str());
+            }
+            return vor_str_from_cstr(json_canonicalize(raw).c_str());
+        }
+        json_ws(src, i);
+        if (i < src.size() && src[i] == ',') {
+            ++i;
+            continue;
+        }
+        if (i < src.size() && src[i] == '}') break;
+        break;
+    }
+    return vor_str_from_cstr("");
+}
+
 // ========== base64 模块转发（encode/decode，str <-> str） ==========
 static const char b64enc_tab[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -2851,6 +4615,16 @@ VList* vor_csv_parse_row(VStr* line, VStr* sep) {
     for (const auto& s : f)
         vor_list_push(l, (long long)vor_str_from_cstr(s.c_str()));
     return l;
+}
+VStr* vor_csv_parse_line(VStr* line, VStr* sep) {
+    const char separator = csv_sep(sep);
+    auto fields = csv_rt_split(vstr_str(line), separator);
+    std::string out;
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (i) out += separator;
+        out += csv_rt_quote_field(fields[i], separator);
+    }
+    return vor_str_from_cstr(out.c_str());
 }
 
 // ========== hash 模块转发（md5/sha1/sha256，输出小写十六进制） ==========
@@ -3166,6 +4940,54 @@ VStr* vor_str_replace(VStr* s, VStr* a, VStr* b) {
     }
     return vor_str_from_cstr(S.c_str());
 }
+static long long str_clamp_pos(long long pos, size_t len) {
+    if (pos < 0) pos = 0;
+    if ((unsigned long long)pos > len) pos = (long long)len;
+    return pos;
+}
+
+VStr* vor_str_insert(VStr* s, VStr* text, long long pos) {
+    std::string S = vstr_str(s);
+    std::string T = vstr_str(text);
+    pos = str_clamp_pos(pos, S.size());
+    S.insert((size_t)pos, T);
+    return vor_str_from_bytes(S.data(), (int)S.size());
+}
+
+VStr* vor_str_insert_char(VStr* s, long long ch, long long count,
+                          long long pos) {
+    std::string S = vstr_str(s);
+    if (count > 0) {
+        pos = str_clamp_pos(pos, S.size());
+        S.insert((size_t)pos, (size_t)count, static_cast<char>(ch));
+    }
+    return vor_str_from_bytes(S.data(), (int)S.size());
+}
+
+VStr* vor_str_erase_range(VStr* s, long long left,
+                          long long right_inclusive) {
+    std::string S = vstr_str(s);
+    if (left < 0) left = 0;
+    if ((unsigned long long)left > S.size()) left = (long long)S.size();
+    if (right_inclusive >= (long long)S.size())
+        right_inclusive = (long long)S.size() - 1;
+    if (left <= right_inclusive && right_inclusive >= 0)
+        S.erase((size_t)left, (size_t)(right_inclusive - left + 1));
+    return vor_str_from_bytes(S.data(), (int)S.size());
+}
+
+VStr* vor_str_replace_range(VStr* s, long long left, long long right,
+                            VStr* replacement) {
+    std::string S = vstr_str(s);
+    std::string R = vstr_str(replacement);
+    if (left < 0) left = 0;
+    if ((unsigned long long)left > S.size()) left = (long long)S.size();
+    if (right >= (long long)S.size()) right = (long long)S.size() - 1;
+    if (left <= right && right >= 0)
+        S.replace((size_t)left, (size_t)(right - left + 1), R);
+    return vor_str_from_bytes(S.data(), (int)S.size());
+}
+
 VStr* vor_str_slice(VStr* s, long long start, long long end) {
     std::string S = vstr_str(s);
     if (end < 0) end = (long long)S.size();
@@ -3178,8 +5000,15 @@ VStr* vor_str_slice(VStr* s, long long start, long long end) {
 long long vor_str_char_at(VStr* s, long long i) {
     std::string S = vstr_str(s);
     if (i < 0 || i >= (long long)S.size())
-        throw_rt("str.char_at: index out of range");
+        throw_rt("String index out of range");
     return (long long)(unsigned char)S[(size_t)i];
+}
+VStr* vor_str_set_char(VStr* s, long long i, long long ch) {
+    std::string S = vstr_str(s);
+    if (i < 0 || i >= (long long)S.size())
+        throw_rt("String index out of range");
+    S[(size_t)i] = static_cast<char>(ch & 0xFF);
+    return vor_str_from_bytes(S.data(), (int)S.size());
 }
 VStr* vor_str_repeat(VStr* s, long long n) {
     std::string S = vstr_str(s);

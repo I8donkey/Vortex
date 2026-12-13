@@ -1,0 +1,32 @@
+# Branch, loop, assertion and logical conditions use interpreter truth rules.
+if (0) { print("bad0"); } else { print("zero-false"); }
+if (2) { print("int-true"); }
+if ("") { print("bad-empty"); } else { print("empty-str-false"); }
+if ("x") { print("str-true"); }
+if (0.0) { print("bad-f0"); } else { print("float-zero-false"); }
+if (1.5) { print("float-true"); }
+if (None) { print("bad-none"); } else { print("none-false"); }
+if ([]) { print("bad-list"); } else { print("empty-list-false"); }
+if ([1]) { print("list-true"); }
+dict empty = {};
+if (empty) { print("bad-dict"); } else { print("empty-dict-false"); }
+dict nonempty = {"a": 1};
+if (nonempty) { print("dict-true"); }
+extfloat ez = 0ext;
+extfloat enz = 0.1ext;
+if (ez) { print("bad-extzero"); } else { print("extzero-false"); }
+if (enz) { print("ext-true"); }
+
+int n = 3;
+while (n) {
+    print(n);
+    n -= 1;
+}
+
+assert "ok";
+assert 4;
+assert [1];
+print(0 || "fallback");
+print("" && "bad");
+print("x" && 7);
+print("done");

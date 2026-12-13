@@ -22,6 +22,7 @@ Vortex ships batteries for scripting: dynamic-typed scalars, containers, functio
 - [Quick Start](#quick-start)
 - [Native Compiler (`vtcc`)](#native-compiler-vtcc)
 - [Build tool (`vmake`)](#build-tool-vmake)
+- [VS Code Extension](#vs-code-extension)
 - [Full Usage Guide](#full-usage-guide)
 
 ---
@@ -65,6 +66,8 @@ object nil = None
 Scalar: `int`, `uint`, `short`, `ushort`, `long`, `ulong`, `float`, `double`, `char`, `unichar`, `memadr`, `bool`, `str`, `unistr`, `bin`.
 
 Container: `list`, `stack`, `queue`, `set`, `undset`, `dict`, `pair`, `tuple`.
+
+Core containers support `len`, `clear`, `contains` and `copy`; lists additionally support `append`/`insert`/`erase`/`remove`/`find`/`count`/`reverse`/`sort`/`slice`/`sum`/`mean`, dictionaries support `put`/`get`/`pop`/`setdefault`/`erase`/`empty`/`update`, and sets provide union/intersection/difference/symmetric-difference plus subset/superset/disjoint predicates. Stacks/queues provide `push`/`pop` plus `top` or `front`/`back`. `range(start, end[, step])`, `format(value[, spec])`, `isinstance(value, "Type")` and character conversions work in both backends; see [USAGE.md](USAGE.md#304-container-methods-and-ranges).
 
 Special: `object` (any), `function` (callable), `None`.
 
@@ -592,7 +595,7 @@ ninja -C build vtapp-run       # equivalent run edge
 
 Every `.vt` source plus each transitively imported module is copied into `<build>/vt/`, so `import <name>` resolves identically for `vtcc` and the interpreter; both therefore behave the same. Only executables can be built from `.vt` sources, and mixing `.vt` with C/C++ sources in one target is rejected. `VMAKE_VTCC` / `VMAKE_VORTEX` select the tools (defaults: the executables next to `vmake`, else `vtcc` / `vortex` on `PATH`).
 
-Deferred: `find_package`, `add_custom_command`/`add_custom_target` and `try_compile` are reported as unsupported and skipped; only the `Ninja` generator is implemented. See [USAGE.md](USAGE.md#25-vmake--build-tool) for the full option list.
+`find_program`/`find_path`/`find_library`, `execute_process`, `find_package(Threads|OpenMP)`, `add_custom_command(OUTPUT)`, `add_custom_target`, `add_dependencies` and source-file `try_compile` cover common build scripts. Only the `Ninja` generator is built in; arbitrary CMake package configs and nested `try_compile` projects are not loaded. See [USAGE.md](USAGE.md#25-vmake--build-tool) for the full option list.
 
 ---
 
@@ -605,6 +608,22 @@ Deferred: `find_package`, `add_custom_command`/`add_custom_target` and `try_comp
 - **Run**: `Ctrl+R` runs the current file via the **interpreter**; `Ctrl+F5` compiles to an exe and launches it; `Ctrl+B` compiles only (lex/parse check). The current document is auto-saved before compiling/running.
 - **Debug**: `F5` rebuilds with `--debug` and drives **LLDB** (batch `run; bt`), printing the backtrace on crash. `lldb` is resolved from PATH and can be overridden via the `VORTEX_DEBUGGER` env var.
 - **Other**: English/Chinese UI, light/dark themes; language and theme preferences persist automatically.
+
+---
+
+## VS Code Extension
+
+`vscode-vortex/` holds the VS Code extension: syntax highlighting for `.vt` and
+`VmakeLists.txt`, snippets, run/compile commands and vmake integration.
+
+- Package locally: `cd vscode-vortex && npx @vscode/vsce package`
+- CI: the **Publish VS Code extension** workflow runs on every pipeline run and
+  on pushes to `main` that touch `vscode-vortex/`. Add a `VSCE_PAT` repository
+  secret (Azure DevOps PAT with the **Marketplace → Manage** scope) and each run
+  publishes the extension. Without the secret the job only builds the `.vsix`
+  artifact.
+- The patch version is bumped automatically when the manifest version already
+  exists on the Marketplace, so repeated runs never collide.
 
 ---
 

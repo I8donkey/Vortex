@@ -178,6 +178,7 @@ StmtPtr Parser::parse_stmt() {
         return std::make_unique<ReturnStmt>(std::move(v));
     }
     if (check(TokenType::Kw_del)) return parse_del();
+    if (check(TokenType::Kw_global)) return parse_global_decl();
     if (check(TokenType::Kw_const)) return parse_const_decl();
     if (check(TokenType::Kw_lambda)) {
         // 顶层 lambda 语句不常见，但允许
@@ -192,10 +193,18 @@ StmtPtr Parser::parse_stmt() {
     }
     // 带返回类型的函数定义：<类型> 名字 ( 形参 ) { 体 }（auto
     // 亦可，自动推导返回类型）
-    if (is_type_keyword(peek_t()) && peek(1).type == TokenType::Identifier &&
-        peek_t(2) == TokenType::LParen) {
-        auto ret = parse_type_spec();
-        return parse_function_def_typed(std::move(ret));
+    // 泛型返回类型（pair<int, str> f(...)）会把 '(' 藏在参数表之后，因此先
+    // 试探性解析类型再判断，必要时回退。
+    if (is_type_keyword(peek_t())) {
+        size_t save = pos_;
+        (void)parse_type_spec();
+        const bool is_fn_def = check(TokenType::Identifier) &&
+                               peek_t(1) == TokenType::LParen;
+        pos_ = save;
+        if (is_fn_def) {
+            auto ret = parse_type_spec();
+            return parse_function_def_typed(std::move(ret));
+        }
     }
     // 变量声明或表达式：检查下一个标识符后面是否是另一个标识符（声明形式:
     // typename x;） 或者是 type keyword 开头
@@ -221,7 +230,10 @@ StmtPtr Parser::parse_decl_or_stmt() {
         if (nxt == TokenType::Identifier || nxt == TokenType::Star ||
             nxt == TokenType::Comma || nxt == TokenType::LBrack ||
             nxt == TokenType::Tilde || nxt == TokenType::At ||
-            is_type_keyword(nxt) || nxt == TokenType::Typ_object) {
+            is_type_keyword(nxt) || nxt == TokenType::Typ_object ||
+            nxt == TokenType::Less) {
+            // '<' starts a generic type (e.g. list<int> values), so this is a
+            // declaration even though the token after '>' is the name.
             return parse_var_decl();
         }
         // 否则：作为标识符（如 str(...) 转型或调用）
@@ -303,7 +315,28 @@ StmtPtr Parser::parse_var_decl(TypeSpecPtr type_hint) {
         std::string name = n.text;
         ExprPtr init;
         if (match(TokenType::Assign)) {
-            init = parse_expr();
+            // Brace initializers for pair/tuple are positional element lists,
+            // not set literals: pair<int, str> p = {42, "hello"};
+            if ((tname == "pair" || tname == "tuple") &&
+                check(TokenType::LBrace)) {
+                advance();
+                std::vector<ExprPtr> args;
+                if (!check(TokenType::RBrace)) {
+                    args.push_back(parse_expr());
+                    while (match(TokenType::Comma)) {
+                        if (check(TokenType::RBrace)) break;
+                        args.push_back(parse_expr());
+                    }
+                }
+                expect(TokenType::RBrace);
+                const char* factory =
+                    tname == "pair" ? "make_pair" : "make_tuple";
+                init = std::make_unique<CallExpr>(
+                    std::make_unique<IdentifierExpr>(factory),
+                    std::move(args));
+            } else {
+                init = parse_expr();
+            }
         }
         stmt->names.push_back({name, std::move(init)});
         stmt->sigils.push_back(sigil);
@@ -480,14 +513,27 @@ StmtPtr Parser::parse_class() {
             auto fn = parse_function_def();
             auto* fd = static_cast<FunctionDefStmt*>(fn.release());
             stmt->methods.push_back(std::unique_ptr<FunctionDefStmt>(fd));
-        } else if (is_type_keyword(peek_t()) &&
-                   peek(1).type == TokenType::Identifier &&
-                   peek_t(2) == TokenType::LParen) {
+        } else if (is_type_keyword(peek_t())) {
             // <返回类型> name(形参) { 体 } / auto name(形参) { 体 }
-            auto ret = parse_type_spec();
-            auto fn = parse_function_def_typed(std::move(ret));
-            auto* fd = static_cast<FunctionDefStmt*>(fn.release());
-            stmt->methods.push_back(std::unique_ptr<FunctionDefStmt>(fd));
+            // Generic return types hide the '(' behind the parameter list, so
+            // probe the type spec first and rewind when it is a field.
+            size_t save = pos_;
+            (void)parse_type_spec();
+            const bool is_method = check(TokenType::Identifier) &&
+                                   peek_t(1) == TokenType::LParen;
+            pos_ = save;
+            if (is_method) {
+                auto ret = parse_type_spec();
+                auto fn = parse_function_def_typed(std::move(ret));
+                auto* fd = static_cast<FunctionDefStmt*>(fn.release());
+                stmt->methods.push_back(std::unique_ptr<FunctionDefStmt>(fd));
+            } else {
+                ClassDeclStmt::Field f;
+                f.type = parse_type_spec()->base_name;
+                f.name = expect(TokenType::Identifier, "field name").text;
+                end_stmt();
+                stmt->fields.push_back(std::move(f));
+            }
         } else {
             // 字段声明: [type] name ;
             ClassDeclStmt::Field f;
@@ -602,6 +648,29 @@ StmtPtr Parser::parse_del() {
     return stmt;
 }
 
+StmtPtr Parser::parse_global_decl() {
+    expect(TokenType::Kw_global);
+    // Documentation also uses `global name = initializer` as a module-level
+    // declaration. Reuse ordinary declaration parsing in that form.
+    if (check(TokenType::Identifier) && peek(1).type == TokenType::Assign) {
+        Token name = advance();
+        advance();  // '='
+        ExprPtr init = parse_expr();
+        end_stmt();
+        auto decl = std::make_unique<VarDeclStmt>();
+        decl->type = std::make_unique<TypeSpec>("auto");
+        decl->names.push_back({name.text, std::move(init)});
+        return decl;
+    }
+    auto stmt = std::make_unique<GlobalDeclStmt>();
+    do {
+        Token name = expect(TokenType::Identifier, "global variable name");
+        stmt->names.push_back(name.text);
+    } while (match(TokenType::Comma));
+    end_stmt();
+    return stmt;
+}
+
 // def name(形参) { 体 }
 StmtPtr Parser::parse_function_def() {
     expect(TokenType::Kw_def);
@@ -613,6 +682,7 @@ StmtPtr Parser::parse_function_def() {
 StmtPtr Parser::parse_function_def_typed(TypeSpecPtr ret) {
     auto stmt = std::make_unique<FunctionDefStmt>();
     stmt->ret_type = ret ? ret->base_name : std::string();
+    stmt->ret_type_spec = std::move(ret);
     return parse_function_def_body(std::move(stmt));
 }
 
@@ -951,6 +1021,61 @@ ExprPtr Parser::parse_unary() {
 
 ExprPtr Parser::parse_postfix() {
     auto base = parse_atom();
+    // get<index>(tuple) — compile-time indexed tuple access from the spec.
+    if (base && base->kind == ExprKind::Identifier &&
+        static_cast<IdentifierExpr*>(base.get())->name == "get" &&
+        check(TokenType::Less)) {
+        size_t save = pos_;
+        advance();  // '<'
+        if (check(TokenType::IntLit)) {
+            Token idx_tok = advance();
+            if (match(TokenType::Greater) && match(TokenType::LParen)) {
+                auto tup = parse_expr();
+                expect(TokenType::RParen);
+                auto index = std::make_unique<LiteralExpr>();
+                index->lit_kind = LiteralExpr::LitKind::Int;
+                index->int_val = std::stoll(idx_tok.text);
+                return std::make_unique<SubscriptExpr>(std::move(tup),
+                                                       std::move(index));
+            }
+        }
+        pos_ = save;
+    }
+    // pair<T,...>(args) / tuple<T,...>(args): discard the generic parameter
+    // list here; the declaration/initializer context already records types.
+    if (base && base->kind == ExprKind::Identifier) {
+        const std::string& nm =
+            static_cast<IdentifierExpr*>(base.get())->name;
+        if ((nm == "pair" || nm == "tuple") && check(TokenType::Less)) {
+            size_t save = pos_;
+            advance();
+            int depth = 1;
+            while (depth > 0 && !check(TokenType::EndOfFile)) {
+                if (check(TokenType::Less))
+                    ++depth;
+                else if (check(TokenType::Greater))
+                    --depth;
+                advance();
+            }
+            if (depth == 0 && check(TokenType::LParen)) {
+                // Consume the following call as the factory invocation.
+                advance();
+                std::vector<ExprPtr> args;
+                if (!check(TokenType::RParen)) {
+                    do {
+                        args.push_back(parse_expr());
+                    } while (match(TokenType::Comma));
+                }
+                expect(TokenType::RParen);
+                const char* factory =
+                    nm == "pair" ? "make_pair" : "make_tuple";
+                return std::make_unique<CallExpr>(
+                    std::make_unique<IdentifierExpr>(factory),
+                    std::move(args));
+            }
+            pos_ = save;
+        }
+    }
     while (true) {
         if (match(TokenType::LParen)) {
             // 调用

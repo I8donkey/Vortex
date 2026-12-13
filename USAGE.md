@@ -79,9 +79,7 @@ vtcc build prog.vt -o prog.exe --debug
 # backtraces, and approximate line numbers (LLVM 23 format).
 ```
 
-**Modules** — user modules (`import <name>;`) are inlined into the compilation unit; `import` searches the entry script's directory and the current directory for `<name>.vt`/`.vtp`. A module's own imports resolve relative to **that module's directory**, so modules may import their siblings.
-
-Known limitation: calls across a module boundary currently work for numeric arguments, but passing or returning `str` fails LLVM verification (`Call parameter type does not match function signature`). Keep string-typed work in the entry file until the codegen is fixed; `vmake --run` (interpreter) has no such restriction.
+**Modules** — user modules (`import <name>;`) are inlined into the compilation unit; `import` searches the entry script's directory, the current directory and their `vt_modules/` for `<name>.vt`/`.vtp`. A module's own imports resolve relative to **that module's directory**, so modules may import their siblings. Untyped parameters are inferred from call sites and string concatenation, so passing/returning `str` across module boundaries is supported.
 
 **Optimization example**
 
@@ -240,7 +238,7 @@ print(mymath.add(2, 3));
 - Resolution: built-in/extension modules first, then `<name>.vt` or `<name>.vtp` in the **script's directory / cwd**. Inside a module, its own imports resolve relative to **that module's directory**, so sibling modules work regardless of the caller's working directory.
 - The `.vtp` entry is named `<name>.vt` (the default of `vtpm pack mymath.vt`).
 - Top-level `def`s/constants/globals become module members; the interpreter runs and caches each module once.
-- `vtcc` supports the same: it inlines the module source into the compilation unit and statically links module functions as `module.func`. User functions support `int`/`float`/`str`/`bool` parameters and returns at the type level; cross-module `str` arguments currently trip LLVM verification (see 2.2). Compiled `int / int` follows the interpreter's true division, and `//` / `%` use the same Python floor semantics on both sides.
+- `vtcc` supports the same: it inlines the module source into the compilation unit and statically links module functions as `module.func`. User functions support `int`/`float`/`str`/`bool` parameters and returns, and untyped parameters are inferred from call sites. Compiled `int / int` follows the interpreter's true division, and `//` / `%` use the same Python floor semantics on both sides.
 
 ### 2.5 `vmake` — build tool
 
@@ -271,7 +269,7 @@ vmake --build build -j 8
 vmake --install build
 ```
 
-Script commands: `vmake_minimum_required`, `project`, `set`/`unset`/`list`, `add_executable`, `add_library`, `target_sources`, `target_include_directories`, `target_link_libraries`, `target_compile_definitions`, `target_compile_options`, `target_link_options`, `set_target_properties`, `if`/`elseif`/`else`, `foreach`, `include`, `add_subdirectory`, `message`, `file(GLOB/MAKE_DIRECTORY/WRITE)`, `get_filename_component`, `configure_file`, `install`.
+Script commands: `vmake_minimum_required`, `project`, `set`/`unset`/`list` (`APPEND`, `PREPEND`, `LENGTH`, `GET`, `FIND`, `JOIN`, `INSERT`, `REMOVE_ITEM`, `REMOVE_AT`, `REVERSE`, `SORT`, `REMOVE_DUPLICATES`, `SUBLIST`, `FILTER`, `TRANSFORM`), `add_executable`, `add_library`, `target_sources`, `target_include_directories`, `target_link_libraries`, `target_compile_definitions`, `target_compile_options`, `target_link_options`, `add_dependencies`, `set_target_properties`, `if`/`elseif`/`else`, `foreach`, `include`, `add_subdirectory`, `message`, `file(GLOB/MAKE_DIRECTORY/WRITE/COPY/RENAME/DOWNLOAD)`, `get_filename_component`, `configure_file`, `install`, `find_program`/`find_path`/`find_library`, `find_package(Threads|OpenMP)`, `execute_process`, `add_custom_command(OUTPUT)`, `add_custom_target`, and `try_compile` (source-file form). `${CMAKE_COMMAND}`, `${CMAKE_SOURCE_DIR}`, `${CMAKE_BINARY_DIR}`, and the current-directory variants alias the corresponding vmake paths.
 
 **Vortex (`.vt`) targets.** A target whose sources are `.vt` files is compiled with `vtcc`:
 
@@ -297,7 +295,7 @@ Behavior:
 - `VMAKE_VTCC` / `VMAKE_VORTEX` choose the tools. Default: the executable next to `vmake` if present, otherwise `vtcc` / `vortex` from `PATH`.
 - `--run` reads `<build>/vmake_run.txt` (written at configure time) to find the entry script of the selected target.
 
-Not implemented yet: `find_package`, `add_custom_command`, `add_custom_target`, `try_compile` (reported and skipped). Variables: `VMAKE_CXX_COMPILER`, `VMAKE_C_COMPILER`, `VMAKE_CXX_FLAGS`, `VMAKE_C_FLAGS`, `VMAKE_CXX_STANDARD`, `VMAKE_BUILD_TYPE`, `VMAKE_INSTALL_PREFIX`, `VMAKE_VTCC`, `VMAKE_VORTEX`, plus `<CONFIG>`-suffixed variants.
+Limitations: only the `Ninja` generator is built in; other `find_package` modules report `*_FOUND=FALSE` instead of loading CMake package config files; `add_custom_command` supports the `OUTPUT` form (not `TARGET`/`PRE_BUILD` forms); `try_compile` supports compiling source files, not a nested CMake project. Variables: `VMAKE_CXX_COMPILER`, `VMAKE_C_COMPILER`, `VMAKE_CXX_FLAGS`, `VMAKE_C_FLAGS`, `VMAKE_CXX_STANDARD`, `VMAKE_BUILD_TYPE`, `VMAKE_INSTALL_PREFIX`, `VMAKE_VTCC`, `VMAKE_VORTEX`, plus `<CONFIG>`-suffixed variants.
 
 Sample projects: `vmake/examples/hello` (C++) and `vmake/examples/vtapp` (Vortex).
 
@@ -329,6 +327,91 @@ int v = 5;
 try { int z = int("bad"); }
 catch(e) { print("caught: " + e); }
 ```
+
+### 3.0.1 Default parameter values
+
+Parameters may declare defaults with `name = expression`, in both free functions and class methods:
+
+```vt
+def greet(name, prefix = "hello") { return prefix + ":" + name; }
+print(greet("bob"));          # hello:bob
+print(greet("bob", "hi"));    # hi:bob
+```
+
+The default expression is evaluated once when the function/method is registered, and again at each call that omits that argument. It is evaluated in the enclosing (caller/registration) scope, not with earlier parameter names bound. `vtcc` infers an untyped parameter's type from a non-integer default and reports a compile-time error for a missing required argument.
+
+### 3.0.2 Named arguments and varargs
+
+Call arguments may be supplied by parameter name after positional arguments:
+
+```vt
+def greet(name, prefix = "hello") { return prefix + ":" + name; }
+print(greet(prefix = "yo", name = "bob"));   # yo:bob
+
+class Box {
+    def init(self, value = 5) { self.value = value; }
+}
+Box b = Box(value = 9);
+```
+
+Named arguments work for free functions, methods, constructors and lambdas. A parameter may not receive both a positional and a named value; unknown names and still-missing required parameters are errors.
+
+A final `*name` parameter collects all remaining positional arguments into a list. It cannot be passed by name.
+
+```vt
+def collect(first, *rest) { print(first); print(rest); }
+collect(1, 2, 3);   # 1 / [2, 3]
+```
+
+`list.sort(lo = 0, hi = len(list), cmp = callback)` sorts the `[lo, hi)` range in place. The callback receives two elements and returns `1`/`true` when the first should precede the second. `cmp` may be a lambda or a named function, and may be passed positionally as the third argument. Without a callback, elements are compared by their natural ordering.
+
+### 3.0.3 Constants
+
+`const name = value;` and `const type name = value;` define read-only bindings. The initializer is required; assigning to the name, using it through a reference alias, or writing through `@name`/`~ptr` is an error in both backends. For lists, dictionaries and objects this protects the binding itself, not deep mutation of their contents.
+
+### 3.0.4 Container methods and ranges
+
+Both backends support the same core container methods:
+
+- Lists: `append(value[, pos])`, `append(value, count, pos)`, `insert(pos, value)`, `erase(lo[, hi])` (inclusive `hi`), `clear`, `reverse`, `sort`, `shuffle([lo, hi[, seed]])`, `replace(old, new)` or `replace(lo, hi, list)`, `begin`, `end`, `slice(lo[, hi])` (exclusive `hi`), `copy`, `contains`, `find`, `count`, `remove`, `len`, `sum([lo, hi])`, `mean([lo, hi])`.
+- Dictionaries: `put`, `get` (optionally with a default), `get_str`, `contains`/`has`, `erase`, `pop` (optionally with a default), `setdefault`, `keys`, `values`, `items`, `popitem`, `clear`, `empty`, `copy`, `update`, `len`, `dict.fromkeys(keys[, default])`.
+- Sets: `add`/`insert`, `remove`/`erase`, `contains`/`has`, `count`, `min`, `max`, `lower_bound`, `upper_bound`, `empty`, `clear`, `copy`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_superset`, `is_disjoint`, `len`.
+- Unordered sets: `insert`, `erase`, `contains`, `count`, `empty`, `clear`, `rehash`, `copy`, `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_superset`, `is_disjoint`, `len`. Iteration order is unspecified.
+- Stacks: `push`, `pop`, `top`, `empty`, `len`, `clear`, `contains`, `copy`.
+- Queues: `push`, `pop`, `front`, `back`, `empty`, `len`, `clear`, `contains`, `copy`.
+- Strings: `append(text[, pos])`, `append(char, count, pos)`, `erase(lo, hi)`, `replace(old, new)` or `replace(lo, hi, text)`, `find`, `count`, `slice`, `to_list`, `len`. Mutating string methods update the receiver binding in both backends.
+- Pairs/tuples: `pair<A, B>(a, b)` and `tuple<A, B, ...>(...)` (plus `{...}` brace initialization for explicitly typed declarations), `.first`/`.second` for pairs, `get<0>(t)` or `t.get(i)`/`t[i]` for tuple fields, `len`, and `swap(other)`.
+- Binary buffers (`bin`): `bin(str)` copies raw bytes, `bin(int)` produces the 8-byte little-endian representation, `bin.encode(text)` is the static string factory; `append` (byte or another `bin`), `erase`, `len`, `find`, `count`, `replace` (pattern or inclusive range), `slice`, `hex`, `decode`, byte indexing and `b[i] = value`, `+` concatenation and `==` comparison. Printing writes raw bytes.
+
+```vt
+list<int> xs = [3, 1, 2, 1];
+xs.append(4);
+xs.insert(1, 9);
+print(xs.contains(2));   # true
+print(xs.find(1));       # 2
+print(xs.count(1));      # 2
+xs.reverse();
+list<int> part = xs.slice(1, 4);   # new list, exclusive end
+xs.erase(0, 1);                    # removes indices 0..1 inclusive
+
+dict d = {1: 10, 2: 20};
+d.put(3, 30);
+dict copy = d.copy();
+d.erase(1);
+print(d.empty());
+```
+
+`list<str>` and `list<float>` elements are compared by value for `contains`, `find`, `count`, `remove` and natural `sort`. `range(start, end[, step])` creates an integer list using an exclusive `end`; a zero step is a runtime error. Character literals and `char(code)`/`unichar(code)` print as text; `int(c)` yields the code point, and `str(c)` yields the corresponding string (`char` is one byte, `unichar` is UTF-8).
+
+`format(value[, spec])` supports `X`/`x` hexadecimal integers and `.Nf` fixed-point numbers (for example `format(255, "X")` → `"FF"`, `format(3.14159, ".2f")` → `"3.14"`). With no spec, `format(x)` returns the same representation as `str(x)`, including lists, dictionaries, pairs and tuples. `isinstance(value, "TypeName")` compares the same display names as `type()`; class instances also match their ancestor classes.
+
+`dict` literals use `{key: value, ...}`; the spec's `dict d = [(k, v), ...]` pair-list form and `dict([(k, v), ...])` are also accepted. Subscript reads are checked: a missing dict key raises (catch-all or `KeyError`-style handler), and out-of-range list/tuple/string/bin indices raise `IndexError`; `get` with a default remains non-throwing.
+
+`uint(x)`/`ulong(x)` (and the `ushort` declaration alias) produce an unsigned 64-bit value; decimal display, `str()`, `format(..., "x")`, arithmetic, `//`, `%`, bit shifts and comparisons follow unsigned semantics when either operand is unsigned. Hex integer literals such as `0xFFFFFFFFFFFFFFFF` are also unsigned. Declarations preserve the initializer's dynamic signedness (`uint x = -1` behaves as signed `int`, while `ulong y = ulong(-1)` stays unsigned). `enumerate(list[, start])` returns `(index, value)` pairs and `zip(a, b, ...)` returns tuples; both can be indexed, unpacked through `.first`/`.second` or tuple subscripts, and iterated with `for`.
+
+### 3.0.5 Deleting and rebinding names
+
+`del x` removes a binding. A later read of `x` is an error until it is declared again. Redeclaring a name in the same scope reuses its storage, so a closure that captured it observes the new value. `del ~p` marks the target of a reference/address alias as `None`; `del *` clears the current scope. `global x;` inside a function binds `x` to the enclosing module scope, and `global x = value;` at module level is a normal global declaration.
 
 ### 3.1 Classes & inheritance
 
@@ -402,7 +485,7 @@ print($100);                                  # 14
 print(2.5[4]);                                # 2
 ```
 
-> Note: reference/address variables and postfix/bracket/custom-symbol operators are currently **interpreter-only**; `vtcc` reports a clear error.
+> Note: reference/address variables and postfix/bracket/custom-symbol operators are supported by both the interpreter and `vtcc`. `vtcc` currently requires a reference alias initializer to name a variable with storage; unsupported forms produce a compile-time error.
 
 ### 3.2.1 Reference and address variables
 
@@ -424,6 +507,10 @@ print(~p);       # 6
 - `~name` declares a reference alias; the initializer must be a variable. Reads, writes and compound assignments forward to the target.
 - `@name` declares an address variable; the initializer may be a variable name or an `@x` address; use `~name` to read/write.
 - Aliases chain (`int ~y = x; int ~z = y;` — writing `z` writes `x`).
+
+`del x, y;` removes name bindings; subsequent reads or assignments of a removed name are errors. `del *;` clears the current scope only. `del ~p;` does not remove the address variable: it sets the addressed target to `None` (reading it prints `None`), and a later assignment restores an ordinary value.
+
+Inside a function or lambda, `global x;` binds `x` directly to the module-level variable of the same name, bypassing a same-named local. Multiple names may be listed as `global a, b;`; the module-level variable must already exist. At module scope, `global x = initializer;` is also accepted as an explicitly module-level variable declaration.
 
 ### 3.3 Type inference (`auto`) & destructuring
 
@@ -609,7 +696,15 @@ print(random.randint(1, 6));
 
 ### 4.4 `thread`
 
-Threads, mutex, atomics, channels, and a thread pool.
+Threads, mutexes, atomics, channels, and a thread pool.
+
+- `run(fn)`, `join(thread)`, `detach(thread)`, `sleep(ms)`, `yield()`, `id()`, `hardware()`.
+- `mutex()`, `lock(m)`, `unlock(m)`, `trylock(m)`.
+- `atomic(v)`, `atomic_get(a)`, `atomic_set(a, v)`, `atomic_add(a, delta)`, `atomic_cas(a, expected, desired)` → bool.
+- `channel(capacity=0)`, `send(ch, value)`, `recv(ch)`, `try_recv(ch)`, `close(ch)`, `len(ch)`.
+- `pool(n)`, `pool_submit(pool, fn)`, `pool_size(pool)`, `pool_shutdown(pool)`.
+
+The native compiler currently supports integer payloads for channels and integer atomic values. `try_recv` returns `None` when the channel is empty; a present value can be printed, tested with `== None`, and used as an integer in arithmetic.
 
 ### 4.5 `log`
 
@@ -745,29 +840,38 @@ print(regex.find_all("\\d+", "a1b2c3"));  # 1, 2, 3
 print(regex.replace("\\d+", "x7", "[N]")); # x[N]
 ```
 
-### 4.12 `json` (scalar-oriented subset)
+### 4.12 `json` (recursive parse/stringify)
 
-JSON parsing/stringifying of scalar values. Full object/array round-trips are not yet available in the compiler; scalar getters work in both backends.
+JSON parsing/stringifying for scalars, arrays and objects. Scalar getters work in both backends.
 
 | Function                                                        | Returns | Description                                  |
 | --------------------------------------------------------------- | ------- | -------------------------------------------- |
 | `valid(s)`                                                      | bool    | is valid JSON?                               |
+| `parse(s)`                                                      | value   | recursively parse object/array/scalar        |
+| `get(s, key)`                                                   | str     | top-level member; nested values keep JSON text |
 | `parse_str(s)`                                                  | str     | parse a JSON string literal                  |
 | `parse_int(s)`                                                  | int     | parse a JSON number as int                   |
 | `parse_float(s)`                                                | float   | parse a JSON number as float                 |
 | `parse_bool(s)`                                                 | bool    | parse true/false                             |
+| `parse_array(s)`                                                | list    | legacy array-to-string-list helper           |
 | `stringify_str(v)`                                              | str     | JSON-escape a string                         |
 | `stringify_int(v)` / `stringify_float(v)` / `stringify_bool(v)` | str     | scalar to JSON                               |
-| `stringify(v)`                                                  | str     | auto-detect scalar → JSON (interpreter-only) |
+| `stringify(v)`                                                  | str     | scalar, list/tuple or dict to JSON           |
 
 ```vt
 import json;
 print(json.parse_str("\"hi\\n\""));
 print(json.parse_int("42"));
 print(json.stringify_str("a\"b"));   # "a\"b"
+
+object user = json.parse("{\"name\":\"Alice\",\"tags\":[\"a\",\"b\"]}");
+print(json.get(user, "name"));       # Alice
+print(json.get(user, "tags"));       # ["a","b"]
+print(json.stringify(user));         # valid compact JSON
+print(json.stringify([1, "x", true]));
 ```
 
-> Note: `json.stringify` (auto-type detection) is interpreter-only; the typed `stringify_*` variants and all `parse_*`/`valid` are available in the compiler.
+> Note: `json.parse` returns native dict/list/scalar values in the interpreter. The compiler keeps parsed JSON as canonical JSON text; `json.get` returns decoded strings for string members and compact JSON text for nested objects/arrays, and `json.stringify` returns that text unchanged. Both backends recursively stringify lists, tuples and dictionaries with string keys; dictionary member order is unspecified.
 
 ### 4.13 `base64`
 
@@ -852,7 +956,7 @@ print(game2d.image_size(img));      # (80, 60)
 
 ### 4.17 `csv` (CSV encode/decode, scalar)
 
-- `to_line(a...)`, `count_fields(line, sep=",")`, `field_at(line, index, sep=",")`, `quote(field, sep=",")`, `parse_line(line)`.
+- `to_line(a...)`, `row(line, sep=",")`, `count_fields(line, sep=",")`, `field_at(line, index, sep=",")`, `quote(field, sep=",")`, `parse_line(line, sep=",")`. `parse_line` decodes quoted fields and returns canonical CSV; `row` returns the fields as a string list.
 
 ### 4.18 `hash` (digests)
 
@@ -891,7 +995,7 @@ print(game2d.image_size(img));      # (80, 60)
 
 `tests/runtest.ps1` auto-discovers `tests/*.vt` and verifies in two ways:
 
-- **Correctness tests (recommended)**: when `tests/<name>.expected` exists, it asserts the interpreter exits 0 and its stdout exactly equals the expected content (CRLF / trailing-newline insensitive). Adding a new test is just dropping a `Foo.vt` + `Foo.expected` pair into `tests/`.
+- **Correctness tests (recommended)**: when `tests/<name>.expected` exists, it asserts the interpreter exits 0 and its stdout exactly equals the expected content (CRLF / trailing-newline insensitive). If the same name is also in the compiler whitelist, the suite additionally builds it with `vtcc` and compares native output with the interpreter. Adding a new test is just dropping a `Foo.vt` + `Foo.expected` pair into `tests/`.
 - **Golden tests**: without `.expected`, the suite compiles each test with `vtcc` (also re-verifies `--debug` builds) and compares stdout/stderr against the interpreter for semantic parity.
 
 Common options:
@@ -919,10 +1023,10 @@ Covered cases (all must pass): scalars & control flow, containers, references (`
 
 > The `extdef` test (`test_ffi`) links a DLL, so the suite copies `bin/libzlib.dll` next to the compiled executables before running them.
 
-Expected end state (73 discovered tests; 72 when `test_ffi` is skipped on Unix):
+Expected end state (every selected test passes; the `[n/N]` total grows as tests are added):
 
 ```
-[1/73] errtest ... ok
+[1/N] errtest ... ok
 ...
 ================================
 ALL PASS

@@ -126,8 +126,29 @@ $whitelist = @(
   "test_os", "test_regex", "test_json", "test_base64",
   "test_datetime", "test_csv", "test_hash", "test_str", "test_net",
   "test_math", "test_random", "test_sys", "test_stringlist",
-  "test_class", "test_class_inherit", "test_operator", "test_auto", "test_type", "test_raise",
-  "test_extfloat", "test_ffi", "test_mathpow"
+  "test_class", "test_class_inherit", "test_operator", "test_operator_forms_cc",
+  "test_compound_assign", "test_control_expr", "test_auto", "test_type", "test_raise",
+  "test_extfloat", "test_ffi", "test_mathpow", "test_mod_str_cc",
+  "test_ref_addr_cc", "test_numeric_assign_cc", "test_truthiness_cc",
+  "test_thread_cas_cc", "test_try_recv_cc", "test_default_args_cc",
+  "test_const_cc", "test_lambda_return_cc", "test_named_args_cc",
+  "test_varargs_cc", "test_del_cc", "test_global_cc", "test_global_import_cc",
+  "test_list_methods_cc", "test_range_char_cc", "test_dict_methods_cc",
+  "test_format_cc", "test_stack_queue_cc", "test_set_ops_cc",
+  "test_undset_cc",
+  "test_uint_cc",
+  "test_bin_cc",
+  "test_list_str_extra_cc",
+  "test_json_roundtrip_cc",
+  "test_composite_cc",
+  "test_spec_methods_cc",
+  "test_spec_forms_cc",
+  "test_bounds_errors_cc",
+  "test_composite_fn_cc",
+  # Existing golden tests whose programs should also compile identically.
+  "test_func", "test_class", "test_class_inherit", "test_dict", "test_comp",
+  "test_match", "test_operator", "test_refvar", "test_assert", "test_basic",
+  "test_mathmod", "test_div", "test_a", "test_b", "test_c"
 )
 
 $ccExe  = Join-Path $testsDir "_cc_{0}.exe"
@@ -173,7 +194,7 @@ foreach ($t in $tests) {
 
     $jobObj = Start-Job -ScriptBlock {
         param($testName, $vtPath, $ccBin, $interpBin, $outCcExe, $outDbgExe,
-              $workDir, $timeoutSec, $interpOnly, $retries)
+              $workDir, $timeoutSec, $interpOnly, $retries, $compileExpected)
         $ErrorActionPreference = "Stop"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
@@ -236,6 +257,40 @@ foreach ($t in $tests) {
                         DbgMismatch = $null; CcCompileLog = $null
                         InterpCmd = $interpCmd; CcCompileCmd = $null; CcRunCmd = $null
                         DbgCompileCmd = $null; DbgRunCmd = $null
+                    }
+                }
+                if ($compileExpected -and -not $interpOnly) {
+                    # Also verify that this golden program compiles and that
+                    # native output matches the interpreter. The .expected
+                    # file remains the interpreter's independent oracle.
+                    $cresExp = Run2Job $ccBin $ccBuildCmd $workDir $timeoutSec
+                    if ($cresExp[0] -ne 0) {
+                        return [PSCustomObject]@{
+                            TestName = $testName; Status = "cc_compile_fail"
+                            IsExpected = $true; InterpCode = $gCode
+                            InterpOut = $gOut; InterpErr = $gErr
+                            CcCode = $cresExp[0]; CcOut = $cresExp[1]
+                            CcErr = $cresExp[2]; DbgMismatch = $null
+                            CcCompileLog = $cresExp[2]
+                            InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
+                            CcRunCmd = $null; DbgCompileCmd = $null
+                            DbgRunCmd = $null
+                        }
+                    }
+                    $ciExp = Run2Job $outCcExe "" $workDir $timeoutSec
+                    if ($ciExp[0] -ne 0 -or $ciExp[1] -ne $gOut -or
+                        $ciExp[2] -ne $gErr) {
+                        return [PSCustomObject]@{
+                            TestName = $testName; Status = "cc_output_mismatch"
+                            IsExpected = $true; InterpCode = $gCode
+                            InterpOut = $gOut; InterpErr = $gErr
+                            CcCode = $ciExp[0]; CcOut = $ciExp[1]
+                            CcErr = $ciExp[2]; DbgMismatch = $null
+                            CcCompileLog = $null
+                            InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
+                            CcRunCmd = "`"$outCcExe`""
+                            DbgCompileCmd = $null; DbgRunCmd = $null
+                        }
                     }
                 }
                 $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").TrimEnd("`n")
@@ -375,7 +430,7 @@ foreach ($t in $tests) {
                 DbgCompileCmd = $null; DbgRunCmd = $null
             }
         }
-    } -ArgumentList $t,$vt,$cc,$interp,$cexe,$dexe,$testsDir,$TimeoutSec,$InterpOnly,$Retries
+    } -ArgumentList $t,$vt,$cc,$interp,$cexe,$dexe,$testsDir,$TimeoutSec,$InterpOnly,$Retries,($whitelist -contains $t)
 
     $jobs += $jobObj
 }

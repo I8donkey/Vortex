@@ -1,0 +1,57 @@
+# enumerate/zip and typed pair/tuple lists.
+object e = enumerate([10, 20], 1);
+print(e);
+print(e.len());
+print(e[0]);
+print(e[0].first);
+print(e[0].second);
+for (p in e) { print(p.first, p.second); }
+
+object es = enumerate(["a", "b"], 0);
+print(es);
+print(es[1].second);
+
+object z = zip([1, 2], [10, 20]);
+print(z);
+print(z[0]);
+print(z[0][0]);
+object zs = zip(["a", "b"], [1, 2]);
+print(zs);
+print(zs[1][0]);
+for (t in z) { print(t[0], t[1]); }
+
+dict d = {2: 20, 1: 10};
+object keys = d.keys();
+keys.sort();
+print(keys);
+object values = d.values();
+values.sort();
+print(values);
+object items = d.items();
+print(items.len());
+int key_sum = 0;
+int value_sum = 0;
+for (it in items) {
+    key_sum = key_sum + it.first;
+    value_sum = value_sum + it.second;
+}
+print(key_sum);
+print(value_sum);
+
+dict s = {"b": "y", "a": "x"};
+object skeys = s.keys();
+skeys.sort();
+print(skeys);
+object svalues = s.values();
+svalues.sort();
+print(svalues);
+object sitems = s.items();
+print(sitems.len());
+for (it in sitems) {
+    if (it.first == "a") { print(it.first, it.second); }
+}
+
+dict one = {7: "seven"};
+print(one.popitem());
+print(one.len());
+print("done");

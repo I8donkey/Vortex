@@ -1,0 +1,33 @@
+# Additional list/string mutation methods from the language specification.
+list a = [1, 2, 3, 4];
+print(a.begin());
+print(a.end());
+a.replace(2, 9);
+print(a);
+a.replace(0, 1, [7, 8]);
+print(a);
+a.shuffle(0, a.len(), 123);
+print(a.len());
+int total = 0;
+for (x in a) { total = total + x; }
+print(total);
+a.shuffle(1, 3, 7);
+print(a.len());
+
+str s = "hello";
+s.append("!");
+print(s);
+s.append(65, 2, 0);
+print(s);
+s.erase(0, 1);
+print(s);
+s.replace("l", "L");
+print(s);
+s.replace(0, 1, "J");
+print(s);
+print(s.slice(1, 3));
+print(s[0]);
+s[0] = 'H';
+print(s);
+print(len(s));
+print("done");

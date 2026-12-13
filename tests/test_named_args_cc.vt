@@ -1,0 +1,56 @@
+# Keyword arguments for free functions, methods, constructors and lambdas.
+def show(label, value = 7) {
+    return label + ":" + str(value);
+}
+print(show(value = 3, label = "k"));
+print(show(label = "s"));
+print(show("p", value = 4));
+
+def pick(a, b = 2.5) { return a * b; }
+print(pick(b = 2.0, a = 3));
+
+class Box {
+    int value;
+    def init(self, v = 5) { self.value = v; }
+    def get(self, scale = 2) { return self.value * scale; }
+    def text(self, prefix = "v") { return prefix + ":" + str(self.value); }
+}
+
+Box b = Box(v = 9);
+print(b.get(scale = 3));
+print(b.text(prefix = "item"));
+Box c = Box();
+print(c.value);
+
+object add = lambda(x, y = 4) { return x + y; };
+print(add(y = 5, x = 3));
+object greet = lambda(label, punctuation = "!") {
+    return label + punctuation;
+};
+print(greet(punctuation = "?", label = "ok"));
+
+# list.sort accepts cmp = callback, both lambdas and named functions.
+list nums = [3, 1, 2, 0];
+nums.sort(cmp = lambda(a, b) { return a > b; });
+print(nums);
+nums.sort();
+print(nums);
+nums.sort(1, 4);
+print(nums);
+nums.sort(lo = 1, hi = 3);
+print(nums);
+
+def descending(a, b) { return a < b; }
+nums.sort(cmp = descending);
+print(nums);
+
+list words = ["bb", "a", "ccc"];
+words.sort();
+print(words);
+words.sort(cmp = lambda(a, b) { return len(a) > len(b); });
+print(words);
+
+list floats = [2.5, 1.0, -3.5];
+floats.sort();
+print(floats);
+print("done");

@@ -1,0 +1,159 @@
+name: Publish VS Code extension
+
+# Publishes the extension in vscode-vortex/ to the Visual Studio Marketplace.
+#
+# Triggers:
+#   - push to main that touches the extension (continuous publishing)
+#   - manual dispatch (optionally without publishing)
+#   - workflow_call from ci.yml, so every pipeline run ships the extension too
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vscode-vortex/**'
+      - '.github/scripts/bump_vscode_version.py'
+      - '.github/workflows/vscode-extension.yml'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to the Marketplace (uncheck to only build the .vsix)'
+        required: false
+        default: true
+        type: boolean
+  workflow_call:
+    inputs:
+      publish:
+        description: 'Publish to the Marketplace'
+        required: false
+        default: true
+        type: boolean
+    secrets:
+      VSCE_PAT:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # One publish at a time; a newer run supersedes an older one.
+  group: vscode-extension-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: Package and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install vsce
+        run: npm install --global @vscode/vsce
+
+      - name: Determine publish mode
+        id: mode
+        shell: bash
+        # `push` and reusable calls default to publishing; manual dispatch
+        # honours its own checkbox so the workflow can be used as a dry run.
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=${{ inputs.publish }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Detect Marketplace token
+        id: token
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -n "${VSCE_PAT}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::VSCE_PAT is not configured; packaging only, no marketplace release."
+          fi
+
+      - name: Resolve extension version
+        id: version
+        shell: bash
+        # Bumps the patch component when the manifest version already exists in
+        # the Marketplace, so repeated runs never collide.
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 .github/scripts/bump_vscode_version.py --dir vscode-vortex)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Extension version: $VERSION"
+
+      - name: Package extension (dry run)
+        if: steps.token.outputs.available != 'true' || steps.mode.outputs.publish != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          pushd vscode-vortex >/dev/null
+          vsce package --out "../dist/vortex-language-${{ steps.version.outputs.version }}.vsix"
+          popd >/dev/null
+
+      - name: Package and publish extension
+        id: publish
+        if: steps.token.outputs.available == 'true' && steps.mode.outputs.publish == 'true'
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ steps.version.outputs.version }}"
+          pushd vscode-vortex >/dev/null
+          for attempt in 1 2 3; do
+            VSIX="../dist/vortex-language-${VERSION}.vsix"
+            vsce package --out "$VSIX"
+            if vsce publish --packagePath "$VSIX" --pat "$VSCE_PAT"; then
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              echo "Published ${VERSION} to the Marketplace."
+              break
+            fi
+            if [ "$attempt" = "3" ]; then
+              echo "::error::Publishing the VS Code extension failed after 3 attempts."
+              exit 1
+            fi
+            # A concurrent run may have taken the version: bump and retry.
+            VERSION=$(python3 ../.github/scripts/bump_vscode_version.py --dir . --bump)
+            echo "::warning::Publish failed; retrying with version ${VERSION}."
+          done
+          popd >/dev/null
+
+      - name: Upload extension package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension
+          path: dist/*.vsix
+          if-no-files-found: warn
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### VS Code extension"
+            echo
+            if [ "${{ steps.publish.outputs.published }}" = "true" ]; then
+              echo "- Published version: **${{ steps.publish.outputs.version }}**"
+            elif [ "${{ steps.mode.outputs.publish }}" != "true" ]; then
+              echo "- Packaged only (publishing disabled for this run)."
+            elif [ "${{ steps.token.outputs.available }}" = "true" ]; then
+              echo "- Publish did not complete; see the job log."
+            else
+              echo "- Packaged only (VSCE_PAT secret not configured)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -277,32 +278,104 @@ static fs::path findVortexModule(const std::string& name,
 // ---------------------------------------------------------------------------
 
 static std::string quoteCommandArg(const std::string& arg) {
-    if (arg.find_first_of(" \t\n\"") == std::string::npos) return arg;
+    bool quote = arg.empty() ||
+                 arg.find_first_of(" \t\n\"") != std::string::npos;
+#ifdef _WIN32
+    quote = quote || arg.find_first_of("&|<>^") != std::string::npos;
+#else
+    quote = quote ||
+            arg.find_first_of(";&|<>$`\\*?()[]{}!") != std::string::npos;
+#endif
+    if (!quote) return arg;
     std::string r = "\"";
     for (char c : arg) {
-        if (c == '"')
+        if (c == '"') {
             r += "\\\"";
-        else
+        }
+#ifndef _WIN32
+        else if (c == '\\' || c == '$' || c == '`') {
+            r += '\\';
             r += c;
+        }
+#endif
+        else {
+            r += c;
+        }
     }
     r += "\"";
     return r;
 }
 
-static int runProcess(const std::vector<std::string>& args) {
+static std::string joinCommandLine(const std::vector<std::string>& args) {
     std::string cmd;
     for (const std::string& a : args) {
         if (!cmd.empty()) cmd += " ";
         cmd += quoteCommandArg(a);
     }
-    int status = std::system(cmd.c_str());
+    return cmd;
+}
+
+static int decodeProcessStatus(int status) {
 #ifdef _WIN32
     return status;
 #else
-    if (status == -1) return 1;
+    if (status == -1) return 127;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
 #endif
+}
+
+static int runProcess(const std::vector<std::string>& args) {
+    return decodeProcessStatus(std::system(joinCommandLine(args).c_str()));
+}
+
+static std::string readTextFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::string();
+    return std::string((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+}
+
+static void trimTrailingNewlines(std::string& text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+}
+
+// Run through the platform shell so PATH lookup and ordinary command lines
+// behave like add_custom_command. Separate redirections preserve stdout and
+// stderr without requiring pipes or elevated privileges.
+static int runProcessCapture(const std::vector<std::string>& args,
+                             const fs::path& workingDir,
+                             const fs::path& stdoutFile,
+                             const fs::path& stderrFile) {
+    std::string cmd;
+    if (!workingDir.empty()) {
+#ifdef _WIN32
+        cmd = "cd /d " + quoteCommandArg(workingDir.string()) + " && ";
+#else
+        cmd = "cd " + quoteCommandArg(workingDir.string()) + " && ";
+#endif
+    }
+    cmd += joinCommandLine(args);
+    cmd += " > " + quoteCommandArg(stdoutFile.string()) + " 2> " +
+           quoteCommandArg(stderrFile.string());
+    return decodeProcessStatus(std::system(cmd.c_str()));
+}
+
+static fs::path makeTemporaryCaptureDir() {
+    fs::path base = fs::temp_directory_path();
+    auto stamp = std::chrono::high_resolution_clock::now()
+                     .time_since_epoch()
+                     .count();
+    for (int i = 0; i < 100; ++i) {
+        fs::path candidate =
+            base / ("vmake-exec-" + std::to_string(stamp) + "-" +
+                    std::to_string(i));
+        std::error_code ec;
+        if (fs::create_directory(candidate, ec)) return candidate;
+    }
+    throw FatalError("cannot create a temporary directory for process output");
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +570,7 @@ struct Target {
     std::string name;
     Type type = Type::Executable;
     std::vector<fs::path> sources;
+    std::vector<std::string> dependencies;
     std::vector<fs::path> incPrivate, incPublic, incInterface;
     std::vector<std::string> defsPrivate, defsPublic, defsInterface;
     std::vector<std::string> coptPrivate, coptPublic, coptInterface;
@@ -506,10 +580,32 @@ struct Target {
     std::string cxxStandard;
     bool pic = false;
     fs::path srcDir;
+    fs::path binaryDir;
     std::vector<std::string> installRuntime, installLibrary, installArchive;
     // Vortex (.vt) targets
     std::string vtMain;                  // VT_MAIN property: entry script
     std::vector<fs::path> vtModuleDirs;  // extra `import` search directories
+};
+
+struct CustomCommand {
+    std::vector<std::string> outputs;
+    std::vector<std::vector<std::string>> commands;
+    std::vector<std::string> depends;
+    std::string workingDir;
+    std::string comment;
+    fs::path sourceDir;
+    fs::path binaryDir;
+};
+
+struct CustomTarget {
+    std::string name;
+    std::vector<std::vector<std::string>> commands;
+    std::vector<std::string> depends;
+    std::string workingDir;
+    std::string comment;
+    fs::path sourceDir;
+    fs::path binaryDir;
+    bool all = false;
 };
 
 struct InstallFile {
@@ -573,6 +669,10 @@ struct Interp {
 
     std::map<std::string, Target> targets;
     std::vector<std::string> targetOrder;
+    std::vector<CustomCommand> customCommands;
+    std::map<std::string, CustomTarget> customTargets;
+    std::vector<std::string> customTargetOrder;
+    std::map<std::string, std::string> outputProducers;
     std::vector<InstallFile> installFiles;
     std::map<std::string, CacheEntry> cache;
     // target -> interpreter entry inside the build tree (vt/<main>.vt)
@@ -587,6 +687,15 @@ struct Interp {
         scope->binDir = bin;
         scope->vars["VMAKE_SOURCE_DIR"] = src.string();
         scope->vars["VMAKE_BINARY_DIR"] = bin.string();
+        scope->vars["CMAKE_SOURCE_DIR"] = src.string();
+        scope->vars["CMAKE_BINARY_DIR"] = bin.string();
+        scope->vars["VMAKE_CURRENT_SOURCE_DIR"] = src.string();
+        scope->vars["VMAKE_CURRENT_BINARY_DIR"] = bin.string();
+        scope->vars["CMAKE_CURRENT_SOURCE_DIR"] = src.string();
+        scope->vars["CMAKE_CURRENT_BINARY_DIR"] = bin.string();
+        scope->vars["CMAKE_COMMAND"] =
+            g_vmakeExe.empty() ? std::string("vmake") : g_vmakeExe.string();
+        scope->vars["CMAKE_GENERATOR"] = "Ninja";
     }
 
     Scope* pushScope(Scope* parent, const fs::path& src, const fs::path& bin) {
@@ -595,6 +704,10 @@ struct Interp {
         s->parent = parent;
         s->srcDir = src;
         s->binDir = bin;
+        s->vars["VMAKE_CURRENT_SOURCE_DIR"] = src.string();
+        s->vars["VMAKE_CURRENT_BINARY_DIR"] = bin.string();
+        s->vars["CMAKE_CURRENT_SOURCE_DIR"] = src.string();
+        s->vars["CMAKE_CURRENT_BINARY_DIR"] = bin.string();
         return s;
     }
 
@@ -611,6 +724,10 @@ struct Interp {
             out = c->second.value;
             return true;
         }
+        // Common CMake names map to their vmake equivalents unless explicitly
+        // set by the project or passed with -D.
+        if (name.rfind("CMAKE_", 0) == 0)
+            return lookup("VMAKE_" + name.substr(6), out);
         return false;
     }
 
@@ -708,6 +825,129 @@ struct Interp {
         fs::path path(p);
         if (path.is_relative()) path = scope->binDir / path;
         return path.lexically_normal();
+    }
+
+    fs::path resolveSearchPath(const std::string& p) const {
+        fs::path path(p);
+        if (path.is_relative()) path = scope->srcDir / path;
+        return path.lexically_normal();
+    }
+
+    // A generated path is rooted in the current binary directory. Existing
+    // source-tree files passed to DEPENDS must remain source paths.
+    std::string normalizeBuildEntry(const std::string& entry,
+                                    bool dependency = false) const {
+        if (entry.empty()) return entry;
+        fs::path p(entry);
+        if (p.is_absolute()) return p.lexically_normal().generic_string();
+        std::error_code ec;
+        if (dependency && fs::exists(resolveSourcePath(entry), ec) &&
+            !fs::exists(resolveBinaryPath(entry), ec)) {
+            return resolveSourcePath(entry).lexically_normal().generic_string();
+        }
+        return resolveBinaryPath(entry).lexically_normal().generic_string();
+    }
+
+    static std::string pathKey(const fs::path& p) {
+        std::string key = p.lexically_normal().generic_string();
+#ifdef _WIN32
+        key = toLower(key);
+#endif
+        return key;
+    }
+
+    std::string resolveDependencyEntry(
+        const std::string& entry, const fs::path& sourceDir = fs::path(),
+        const fs::path& binaryDir = fs::path()) const {
+        if (targets.count(entry))
+            return outputPath(targets.at(entry)).generic_string();
+        if (customTargets.count(entry) || entry == "all" ||
+            entry == "install")
+            return entry;
+        if (entry.rfind("$<TARGET_FILE:", 0) == 0 && entry.back() == '>') {
+            std::string name = entry.substr(14, entry.size() - 15);
+            auto it = targets.find(name);
+            if (it != targets.end())
+                return outputPath(it->second).generic_string();
+        }
+
+        fs::path src = sourceDir.empty() ? scope->srcDir : sourceDir;
+        fs::path bin = binaryDir.empty() ? scope->binDir : binaryDir;
+        fs::path p(entry);
+        if (p.is_absolute()) return p.lexically_normal().generic_string();
+
+        fs::path sourceCandidate = src / p;
+        fs::path binaryCandidate = bin / p;
+        if (outputProducers.count(pathKey(binaryCandidate)))
+            return binaryCandidate.lexically_normal().generic_string();
+        if (outputProducers.count(pathKey(sourceCandidate)))
+            return sourceCandidate.lexically_normal().generic_string();
+
+        std::error_code ec;
+        if (fs::exists(sourceCandidate, ec))
+            return sourceCandidate.lexically_normal().generic_string();
+        if (fs::exists(binaryCandidate, ec))
+            return binaryCandidate.lexically_normal().generic_string();
+        return sourceCandidate.lexically_normal().generic_string();
+    }
+
+    std::vector<std::string> targetOrderDeps(const Target& t) const {
+        std::vector<std::string> out;
+        std::set<std::string> seen;
+        auto add = [&](const std::string& dep) {
+            std::string resolved =
+                resolveDependencyEntry(dep, t.srcDir, t.binaryDir);
+            if (seen.insert(pathKey(fs::path(resolved))).second)
+                out.push_back(resolved);
+        };
+        for (const std::string& dep : t.dependencies) add(dep);
+
+        // Headers listed in add_executable/add_library are not compiled, but
+        // their producing edges must run before the first C/C++ compile.
+        for (const fs::path& source : t.sources) {
+            std::string ext = toLower(source.extension().string());
+            bool header = ext == ".h" || ext == ".hh" || ext == ".hpp" ||
+                          ext == ".hxx" || ext == ".h++" || ext == ".inc" ||
+                          ext == ".txt";
+            if (!header) continue;
+            if (outputProducers.count(pathKey(source))) {
+                add(source.string());
+                continue;
+            }
+            // A project often lists `generated.h` as a source while the
+            // custom command writes `${CMAKE_CURRENT_BINARY_DIR}/generated.h`.
+            std::error_code ec;
+            fs::path rel = fs::relative(source, t.srcDir, ec);
+            if (ec || rel.empty()) rel = source.filename();
+            fs::path generated = t.binaryDir / rel;
+            if (outputProducers.count(pathKey(generated)))
+                add(generated.string());
+        }
+        return out;
+    }
+
+    static std::string shellWorkingDirPrefix(const std::string& dir) {
+        if (dir.empty()) return std::string();
+#ifdef _WIN32
+        return "cd /d " + quoteCommandArg(dir) + " && ";
+#else
+        return "cd " + quoteCommandArg(dir) + " && ";
+#endif
+    }
+
+    static std::string ninjaShellCommand(
+        const std::vector<std::vector<std::string>>& commands,
+        const std::string& workingDir) {
+        std::string raw = shellWorkingDirPrefix(workingDir) +
+                          commandDisplay(commands);
+#ifdef _WIN32
+        const char* comspec = std::getenv("COMSPEC");
+        std::string shell = (comspec && *comspec) ? comspec : "cmd.exe";
+        return quoteCommandArg(shell) + " /d /C \"" + raw + "\"";
+#else
+        // Ninja already invokes /bin/sh on POSIX hosts.
+        return raw;
+#endif
     }
 
     // ---- cache ----
@@ -1059,6 +1299,860 @@ struct Interp {
         return it->second;
     }
 
+    // ---- discovery and process commands ----
+
+    void cacheFindResult(const std::string& var, const std::string& value,
+                         const std::string& type, const std::string& doc) {
+        auto it = cache.find(var);
+        if (it == cache.end())
+            cache[var] = CacheEntry{type, value, doc};
+        else
+            it->second.value = value;
+        setVar(var, value);
+    }
+
+    static bool isExecutableFile(const fs::path& p) {
+        std::error_code ec;
+        if (!fs::is_regular_file(p, ec)) return false;
+#ifdef _WIN32
+        std::string ext = toLower(p.extension().string());
+        return ext == ".exe" || ext == ".bat" || ext == ".cmd" ||
+               ext == ".com";
+#else
+        fs::perms permissions = fs::status(p, ec).permissions();
+        if (ec) return false;
+        return (permissions & (fs::perms::owner_exec | fs::perms::group_exec |
+                               fs::perms::others_exec)) != fs::perms::none;
+#endif
+    }
+
+    static std::vector<std::string> pathEntries(const char* value) {
+        std::vector<std::string> out;
+        if (value == nullptr) return out;
+#ifdef _WIN32
+        const char separator = ';';
+#else
+        const char separator = ':';
+#endif
+        std::string current;
+        for (char c : std::string(value)) {
+            if (c == separator) {
+                if (!current.empty()) out.push_back(current);
+                current.clear();
+            } else {
+                current += c;
+            }
+        }
+        if (!current.empty()) out.push_back(current);
+        return out;
+    }
+
+    std::string absoluteExistingFile(const fs::path& p, bool executable) const {
+        std::error_code ec;
+        bool valid = executable ? isExecutableFile(p)
+                                : fs::is_regular_file(p, ec);
+        if (!valid) return std::string();
+        fs::path absolute = fs::absolute(p, ec);
+        if (ec) absolute = p;
+        return absolute.lexically_normal().generic_string();
+    }
+
+    void execFind(const Command& cmd) {
+        std::vector<std::string> a = flattenLists(expandArgs(cmd.args));
+        const std::string commandName = toLower(cmd.name);
+        if (a.size() < 2)
+            throw FatalError(where(cmd) + cmd.name +
+                             " requires a result variable and at least one name");
+        std::string var = a[0];
+        std::string notFound = var + "-NOTFOUND";
+
+        // Any existing cache entry is authoritative, including NOTFOUND.
+        auto cached = cache.find(var);
+        if (cached != cache.end()) {
+            setVar(var, cached->second.value);
+            return;
+        }
+        if (hasVar(var)) {
+            std::string current = getVar(var);
+            if (!current.empty() && current != notFound) return;
+        }
+
+        std::vector<std::string> names, hints, paths, suffixes;
+        std::vector<std::string>* section = &names;
+        bool explicitNames = false;
+        bool noDefaultPath = false;
+        for (size_t k = 1; k < a.size(); ++k) {
+            std::string key = toUpper(a[k]);
+            if (key == "NAMES") {
+                section = &names;
+                explicitNames = true;
+            } else if (key == "HINTS") {
+                section = &hints;
+            } else if (key == "PATHS") {
+                section = &paths;
+            } else if (key == "PATH_SUFFIXES") {
+                section = &suffixes;
+            } else if (key == "DOC") {
+                if (k + 1 < a.size()) ++k;
+            } else if (key == "NO_DEFAULT_PATH") {
+                noDefaultPath = true;
+                section = nullptr;
+            } else if (key.rfind("NO_", 0) == 0 ||
+                       key.find("CMAKE_FIND_ROOT_PATH") != std::string::npos) {
+                // Compatibility with the common NO_* search-control options.
+                // Only NO_DEFAULT_PATH changes the locations used here.
+                section = nullptr;
+            } else if (section != nullptr) {
+                section->push_back(a[k]);
+            }
+        }
+
+        std::vector<fs::path> roots;
+        std::set<std::string> seenRoots;
+        auto addRoot = [&](const std::string& value, bool resolveRelative) {
+            if (value.empty()) return;
+            fs::path p = resolveRelative ? resolveSearchPath(value)
+                                        : fs::path(value);
+            std::error_code ec;
+            if (p.is_relative()) p = fs::absolute(p, ec);
+            std::string key = p.lexically_normal().generic_string();
+            if (seenRoots.insert(toLower(key)).second)
+                roots.push_back(p.lexically_normal());
+        };
+        for (const std::string& p : hints) addRoot(p, true);
+        for (const std::string& p : paths) addRoot(p, true);
+
+        if (!noDefaultPath) {
+            std::string languagePathVar =
+                commandName == "find_program"
+                    ? "CMAKE_PROGRAM_PATH"
+                    : (commandName == "find_path" ? "CMAKE_INCLUDE_PATH"
+                                                  : "CMAKE_LIBRARY_PATH");
+            for (const std::string& p : splitList(getVar(languagePathVar)))
+                addRoot(p, true);
+            for (const std::string& p : splitList(getVar("CMAKE_PREFIX_PATH")))
+                addRoot(p, true);
+
+            if (commandName == "find_program") {
+                for (const std::string& p : pathEntries(std::getenv("PATH")))
+                    addRoot(p, false);
+            }
+#ifdef _WIN32
+            const std::vector<std::string> prefixes = {
+                "C:/msys64/mingw64", "C:/msys64/usr", "D:/gcc"};
+#else
+            const std::vector<std::string> prefixes = {
+                "/usr", "/usr/local", "/opt/homebrew"};
+#endif
+            for (const std::string& p : prefixes) addRoot(p, false);
+        }
+
+        std::vector<std::string> relativeDirs;
+        relativeDirs.push_back("");
+        for (const std::string& s : suffixes) {
+            if (!s.empty()) relativeDirs.push_back(s);
+        }
+        if (!noDefaultPath) {
+            if (commandName == "find_program") {
+                relativeDirs.push_back("bin");
+            } else if (commandName == "find_path") {
+                relativeDirs.push_back("include");
+#ifdef _WIN32
+                relativeDirs.push_back("x86_64-w64-mingw32/include");
+#else
+                relativeDirs.push_back("include/x86_64-linux-gnu");
+                relativeDirs.push_back("include/aarch64-linux-gnu");
+#endif
+            } else {
+                relativeDirs.push_back("lib");
+                relativeDirs.push_back("lib64");
+                relativeDirs.push_back("bin");
+#ifdef _WIN32
+                relativeDirs.push_back("x86_64-w64-mingw32/lib");
+#endif
+            }
+        }
+        std::set<std::string> seenRelativeDirs;
+        std::vector<std::string> dirs;
+        for (const std::string& d : relativeDirs) {
+            std::string normalized = fs::path(d).lexically_normal().generic_string();
+            if (seenRelativeDirs.insert(normalized).second)
+                dirs.push_back(normalized);
+        }
+
+        if (!explicitNames && names.size() > 1) {
+            // Legacy form: find_program(VAR name [path...]).
+            paths.insert(paths.end(), names.begin() + 1, names.end());
+            names.resize(1);
+        }
+
+        std::vector<std::string> nameCandidates;
+        for (const std::string& name : names) {
+            nameCandidates.push_back(name);
+            if (commandName == "find_program") {
+#ifdef _WIN32
+                if (toLower(fs::path(name).extension().string()) != ".exe")
+                    nameCandidates.push_back(name + ".exe");
+#endif
+            } else if (commandName == "find_library") {
+                std::string lower = toLower(name);
+                bool hasKnownSuffix =
+                    lower.size() > 2 &&
+                    (lower.rfind(".a", lower.size() - 2) != std::string::npos ||
+                     lower.rfind(".so", lower.size() - 3) != std::string::npos ||
+                     lower.rfind(".dylib", lower.size() - 6) != std::string::npos ||
+                     lower.rfind(".lib", lower.size() - 4) != std::string::npos ||
+                     lower.rfind(".dll", lower.size() - 4) != std::string::npos);
+                if (!hasKnownSuffix) {
+                    nameCandidates.push_back("lib" + name + ".a");
+                    nameCandidates.push_back("lib" + name + ".dll.a");
+                    nameCandidates.push_back("lib" + name + ".so");
+                    nameCandidates.push_back("lib" + name + ".dylib");
+                    nameCandidates.push_back(name + ".lib");
+                    nameCandidates.push_back(name + ".dll");
+                }
+            }
+        }
+
+        std::string found;
+        for (const fs::path& root : roots) {
+            for (const std::string& dir : dirs) {
+                fs::path base = root;
+                if (!dir.empty() && dir != ".") base /= dir;
+                for (const std::string& name : nameCandidates) {
+                    fs::path candidate(name);
+                    if (candidate.is_absolute()) {
+                        std::string result = absoluteExistingFile(
+                            candidate, commandName == "find_program");
+                        if (!result.empty()) {
+                            found = result;
+                            break;
+                        }
+                    } else {
+                        std::string result = absoluteExistingFile(
+                            base / candidate, commandName == "find_program");
+                        if (!result.empty()) {
+                            found = result;
+                            break;
+                        }
+                    }
+                }
+                if (!found.empty()) break;
+            }
+            if (!found.empty()) break;
+        }
+
+        if (found.empty()) found = notFound;
+        std::string type = commandName == "find_path" ? "PATH" : "FILEPATH";
+        std::string doc = "Found by vmake " + commandName;
+        cacheFindResult(var, found, type, doc);
+        if (found != notFound && logEnabled(LogLevel::VerboseLvl))
+            printStatus(commandName + ": " + var + " = " + found);
+    }
+
+    void execFindPackage(const Command& cmd) {
+        std::vector<std::string> a = expandArgs(cmd.args);
+        if (a.empty())
+            throw FatalError(where(cmd) +
+                             "find_package() requires a package name");
+        const std::string package = a[0];
+        const std::string upper = toUpper(package);
+        const std::string exactFound = package + "_FOUND";
+        const std::string upperFound = upper + "_FOUND";
+
+        if (upper == "THREADS") {
+            setVar(exactFound, "TRUE");
+            setVar(upperFound, "TRUE");
+            setVar("THREADS_FOUND", "TRUE");
+#ifdef _WIN32
+            setVar("CMAKE_THREAD_LIBS_INIT", "");
+#else
+            setVar("CMAKE_THREAD_LIBS_INIT", "-pthread");
+            setVar("CMAKE_USE_PTHREADS_INIT", "1");
+#endif
+            if (logEnabled(LogLevel::VerboseLvl))
+                printStatus("Found Threads");
+            return;
+        }
+
+        if (upper == "OPENMP") {
+            std::string output;
+            bool cxx = false, c = false;
+            std::string cxxFlags = getVar("OpenMP_CXX_FLAGS");
+            std::string cFlags = getVar("OpenMP_C_FLAGS");
+            if (!cxxFlags.empty() && cxxFlags.find("NOTFOUND") == std::string::npos)
+                cxx = true;
+            if (!cFlags.empty() && cFlags.find("NOTFOUND") == std::string::npos)
+                c = true;
+
+            std::vector<std::string> candidates;
+#ifdef _WIN32
+            candidates = {"-fopenmp", "/openmp"};
+#else
+            candidates = {"-fopenmp"};
+#endif
+            if (!cxx) {
+                for (const std::string& flag : candidates) {
+                    if (checkOpenMPLanguage("CXX", flag, output)) {
+                        cxx = true;
+                        cxxFlags = flag;
+                        break;
+                    }
+                }
+            }
+            if (!c) {
+                for (const std::string& flag : candidates) {
+                    if (checkOpenMPLanguage("C", flag, output)) {
+                        c = true;
+                        cFlags = flag;
+                        break;
+                    }
+                }
+            }
+            bool found = cxx || c;
+            setVar(exactFound, found ? "TRUE" : "FALSE");
+            setVar(upperFound, found ? "TRUE" : "FALSE");
+            setVar("OPENMP_FOUND", found ? "TRUE" : "FALSE");
+            setVar("OpenMP_CXX_FOUND", cxx ? "TRUE" : "FALSE");
+            setVar("OpenMP_C_FOUND", c ? "TRUE" : "FALSE");
+            setVar("OpenMP_CXX_FLAGS", cxx ? cxxFlags : "");
+            setVar("OpenMP_C_FLAGS", c ? cFlags : "");
+            if (found) {
+                cacheFindResult("OpenMP_CXX_FLAGS", cxxFlags, "STRING",
+                                "OpenMP C++ compiler flags");
+                cacheFindResult("OpenMP_C_FLAGS", cFlags, "STRING",
+                                "OpenMP C compiler flags");
+                if (logEnabled(LogLevel::VerboseLvl))
+                    printStatus("Found OpenMP");
+            } else {
+                printWarning("find_package(OpenMP): compiler OpenMP check failed");
+                if (!output.empty() && logEnabled(LogLevel::VerboseLvl))
+                    std::cerr << output;
+            }
+            return;
+        }
+
+        printWarning("find_package(" + package +
+                     ") is not supported by vmake; continuing without it");
+        setVar(exactFound, "FALSE");
+        setVar(upperFound, "FALSE");
+    }
+
+    void execExecuteProcess(const Command& cmd) {
+        std::vector<std::string> a = flattenLists(expandArgs(cmd.args));
+        if (a.empty())
+            throw FatalError(where(cmd) +
+                             "execute_process() requires a COMMAND");
+
+        struct ProcessSpec {
+            std::vector<std::string> argv;
+        };
+        std::vector<ProcessSpec> processes;
+        fs::path workingDir = scope->binDir;
+        std::string resultVar, outputVar, errorVar;
+        std::string outputFile, errorFile;
+        size_t k = 0;
+
+        auto isOption = [](const std::string& token) {
+            static const std::set<std::string> options = {
+                "COMMAND",       "WORKING_DIRECTORY", "RESULT_VARIABLE",
+                "RESULTS_VARIABLE", "OUTPUT_VARIABLE", "ERROR_VARIABLE",
+                "OUTPUT_FILE",    "ERROR_FILE",        "INPUT_FILE",
+                "TIMEOUT",        "COMMAND_ECHO",      "ENCODING",
+                "OUTPUT_STRIP_TRAILING_WHITESPACE",
+                "ERROR_STRIP_TRAILING_WHITESPACE",
+                "ECHO_OUTPUT_VARIABLE", "ECHO_ERROR_VARIABLE"};
+            return options.count(toUpper(token)) != 0;
+        };
+
+        while (k < a.size()) {
+            std::string key = toUpper(a[k]);
+            if (key == "COMMAND") {
+                ++k;
+                ProcessSpec process;
+                while (k < a.size() && !isOption(a[k]))
+                    process.argv.push_back(a[k++]);
+                if (process.argv.empty())
+                    throw FatalError(where(cmd) +
+                                     "execute_process(COMMAND) is empty");
+                processes.push_back(std::move(process));
+                continue;
+            }
+            auto needValue = [&](const char* option) -> std::string {
+                if (k + 1 >= a.size())
+                    throw FatalError(where(cmd) + "execute_process(" + option +
+                                     ") requires a value");
+                return a[++k];
+            };
+            if (key == "WORKING_DIRECTORY") {
+                workingDir = resolveBinaryPath(needValue("WORKING_DIRECTORY"));
+            } else if (key == "RESULT_VARIABLE") {
+                resultVar = needValue("RESULT_VARIABLE");
+            } else if (key == "OUTPUT_VARIABLE") {
+                outputVar = needValue("OUTPUT_VARIABLE");
+            } else if (key == "ERROR_VARIABLE") {
+                errorVar = needValue("ERROR_VARIABLE");
+            } else if (key == "OUTPUT_FILE") {
+                outputFile = needValue("OUTPUT_FILE");
+            } else if (key == "ERROR_FILE") {
+                errorFile = needValue("ERROR_FILE");
+            } else if (key == "RESULTS_VARIABLE" || key == "INPUT_FILE" ||
+                       key == "TIMEOUT" || key == "COMMAND_ECHO" ||
+                       key == "ENCODING") {
+                // Accepted but not implemented: RESULTS_VARIABLE and timeout
+                // do not affect the supported single/sequential execution.
+                (void)needValue(key.c_str());
+            } else if (key == "OUTPUT_STRIP_TRAILING_WHITESPACE" ||
+                       key == "ERROR_STRIP_TRAILING_WHITESPACE" ||
+                       key == "ECHO_OUTPUT_VARIABLE" ||
+                       key == "ECHO_ERROR_VARIABLE") {
+                // Newline trimming is always applied below.
+            } else {
+                throw FatalError(where(cmd) +
+                                 "execute_process(): unknown argument '" + a[k] +
+                                 "'");
+            }
+            ++k;
+        }
+        if (processes.empty())
+            throw FatalError(where(cmd) +
+                             "execute_process() requires at least one COMMAND");
+
+        std::error_code ec;
+        fs::create_directories(workingDir, ec);
+        if (!fs::is_directory(workingDir, ec))
+            throw FatalError(where(cmd) +
+                             "execute_process() working directory does not exist: " +
+                             workingDir.string());
+
+        fs::path captureDir = makeTemporaryCaptureDir();
+        std::string allOutput, allError;
+        int lastResult = 0;
+        try {
+            for (size_t i = 0; i < processes.size(); ++i) {
+                fs::path outFile = captureDir / ("stdout-" + std::to_string(i));
+                fs::path errFile = captureDir / ("stderr-" + std::to_string(i));
+                lastResult = runProcessCapture(processes[i].argv, workingDir,
+                                                outFile, errFile);
+                std::string out = readTextFile(outFile);
+                std::string err = readTextFile(errFile);
+                if (!outputFile.empty()) {
+                    std::ofstream of(resolveBinaryPath(outputFile),
+                                     std::ios::binary | std::ios::app);
+                    of << out;
+                } else {
+                    allOutput += out;
+                }
+                if (!errorFile.empty()) {
+                    std::ofstream of(resolveBinaryPath(errorFile),
+                                     std::ios::binary | std::ios::app);
+                    of << err;
+                } else {
+                    allError += err;
+                }
+            }
+        } catch (...) {
+            std::error_code ignored;
+            fs::remove_all(captureDir, ignored);
+            throw;
+        }
+        std::error_code ignored;
+        fs::remove_all(captureDir, ignored);
+
+        trimTrailingNewlines(allOutput);
+        trimTrailingNewlines(allError);
+        if (!resultVar.empty()) setVar(resultVar, std::to_string(lastResult));
+        if (!outputVar.empty())
+            setVar(outputVar, allOutput);
+        else if (outputFile.empty() && !allOutput.empty())
+            std::cout << allOutput;
+        if (!errorVar.empty())
+            setVar(errorVar, allError);
+        else if (errorFile.empty() && !allError.empty())
+            std::cerr << allError;
+    }
+
+    using CommandList = std::vector<std::vector<std::string>>;
+
+    static bool isCommandKeyword(const std::string& token) {
+        std::string key = toUpper(token);
+        return key == "COMMAND" || key == "DEPENDS" || key == "WORKING_DIRECTORY" ||
+               key == "COMMENT" || key == "OUTPUT" || key == "BYPRODUCTS" ||
+               key == "COMMAND_EXPAND_LISTS" || key == "VERBATIM" ||
+               key == "APPEND" || key == "USES_TERMINAL" || key == "JOB_POOL" ||
+               key == "JOB_SERVER_AWARE" || key == "ALL" ||
+               key == "EXCLUDE_FROM_ALL" || key == "SOURCES" ||
+               key == "DEPENDS" || key == "WORKING_DIRECTORY";
+    }
+
+    static std::string commandDisplay(const CommandList& commands) {
+        std::string result;
+        for (size_t i = 0; i < commands.size(); ++i) {
+            if (i) result += " && ";
+            result += joinCommandLine(commands[i]);
+        }
+        return result;
+    }
+
+    static std::string sanitizeRuleName(const std::string& value) {
+        std::string result;
+        for (unsigned char c : value) {
+            if (std::isalnum(c) || c == '_' || c == '-')
+                result += static_cast<char>(c);
+            else
+                result += '_';
+        }
+        if (result.empty()) result = "rule";
+        return result;
+    }
+
+    void execAddCustomCommand(const Command& cmd) {
+        std::vector<std::string> a = expandArgs(cmd.args);
+        if (a.empty())
+            throw FatalError(where(cmd) +
+                             "add_custom_command() requires arguments");
+        if (toUpper(a[0]) != "OUTPUT") {
+            throw FatalError(
+                where(cmd) +
+                "add_custom_command() supports the OUTPUT form only");
+        }
+
+        CustomCommand custom;
+        bool outputsDone = false;
+        enum class Section { None, Outputs, Commands, Depends } section =
+            Section::Outputs;
+        size_t k = 1;
+        while (k < a.size()) {
+            std::string key = toUpper(a[k]);
+            if (key == "OUTPUT") {
+                section = Section::Outputs;
+                ++k;
+                continue;
+            }
+            if (key == "COMMAND") {
+                outputsDone = true;
+                section = Section::Commands;
+                ++k;
+                std::vector<std::string> argv;
+                while (k < a.size() && toUpper(a[k]) != "COMMAND" &&
+                       toUpper(a[k]) != "DEPENDS" &&
+                       toUpper(a[k]) != "WORKING_DIRECTORY" &&
+                       toUpper(a[k]) != "COMMENT") {
+                    std::vector<std::string> parts = splitList(a[k]);
+                    argv.insert(argv.end(), parts.begin(), parts.end());
+                    ++k;
+                }
+                if (argv.empty())
+                    throw FatalError(where(cmd) +
+                                     "add_custom_command(COMMAND) is empty");
+                custom.commands.push_back(std::move(argv));
+                continue;
+            }
+            if (key == "DEPENDS") {
+                outputsDone = true;
+                section = Section::Depends;
+                ++k;
+                continue;
+            }
+            if (key == "WORKING_DIRECTORY") {
+                if (k + 1 >= a.size())
+                    throw FatalError(where(cmd) +
+                                     "WORKING_DIRECTORY requires a value");
+                custom.workingDir = resolveBinaryPath(a[k + 1]).string();
+                k += 2;
+                continue;
+            }
+            if (key == "COMMENT") {
+                ++k;
+                std::string comment;
+                while (k < a.size() &&
+                       (toUpper(a[k]) == "COMMAND" ||
+                        toUpper(a[k]) == "DEPENDS" ||
+                        toUpper(a[k]) == "WORKING_DIRECTORY"))
+                    break;
+                if (k < a.size()) custom.comment = a[k++];
+                continue;
+            }
+            if (key == "BYPRODUCTS") {
+                // Byproducts are not needed for the primary OUTPUT edge, but
+                // consume their names so they do not become dependencies.
+                ++k;
+                while (k < a.size() && !isCommandKeyword(a[k])) ++k;
+                continue;
+            }
+            if (key == "COMMAND_EXPAND_LISTS" || key == "VERBATIM" ||
+                key == "APPEND" || key == "USES_TERMINAL") {
+                ++k;
+                continue;
+            }
+            if (key == "JOB_POOL" || key == "JOB_SERVER_AWARE") {
+                k += 2;
+                continue;
+            }
+
+            if (section == Section::Outputs && !outputsDone) {
+                custom.outputs.push_back(normalizeBuildEntry(a[k]));
+            } else if (section == Section::Depends) {
+                for (const std::string& part : splitList(a[k]))
+                    custom.depends.push_back(part);
+            } else if (section == Section::Commands) {
+                // Consumed by the COMMAND loop above.
+            }
+            ++k;
+        }
+
+        if (custom.outputs.empty())
+            throw FatalError(where(cmd) +
+                             "add_custom_command() requires at least one OUTPUT");
+        if (custom.commands.empty())
+            throw FatalError(where(cmd) +
+                             "add_custom_command() requires at least one COMMAND");
+        if (custom.workingDir.empty())
+            custom.workingDir = scope->binDir.string();
+        custom.sourceDir = scope->srcDir;
+        custom.binaryDir = scope->binDir;
+
+        size_t index = customCommands.size();
+        customCommands.push_back(custom);
+        for (const std::string& output : custom.outputs)
+            outputProducers[pathKey(fs::path(output))] = std::to_string(index);
+    }
+
+    void execAddCustomTarget(const Command& cmd) {
+        std::vector<std::string> a = expandArgs(cmd.args);
+        if (a.empty())
+            throw FatalError(where(cmd) +
+                             "add_custom_target() requires a target name");
+        std::string name = a[0];
+        if (targets.count(name) || customTargets.count(name))
+            throw FatalError(where(cmd) + "target '" + name +
+                             "' already exists");
+
+        CustomTarget custom;
+        custom.name = name;
+        enum class Section { None, Commands, Depends } section = Section::None;
+        size_t k = 1;
+        while (k < a.size()) {
+            std::string key = toUpper(a[k]);
+            if (key == "ALL") {
+                custom.all = true;
+                ++k;
+            } else if (key == "EXCLUDE_FROM_ALL") {
+                custom.all = false;
+                ++k;
+            } else if (key == "COMMAND") {
+                section = Section::Commands;
+                ++k;
+                std::vector<std::string> argv;
+                while (k < a.size() && toUpper(a[k]) != "COMMAND" &&
+                       toUpper(a[k]) != "DEPENDS" &&
+                       toUpper(a[k]) != "WORKING_DIRECTORY" &&
+                       toUpper(a[k]) != "COMMENT") {
+                    std::vector<std::string> parts = splitList(a[k]);
+                    argv.insert(argv.end(), parts.begin(), parts.end());
+                    ++k;
+                }
+                if (argv.empty())
+                    throw FatalError(where(cmd) +
+                                     "add_custom_target(COMMAND) is empty");
+                custom.commands.push_back(std::move(argv));
+            } else if (key == "DEPENDS") {
+                section = Section::Depends;
+                ++k;
+            } else if (key == "WORKING_DIRECTORY") {
+                if (k + 1 >= a.size())
+                    throw FatalError(where(cmd) +
+                                     "WORKING_DIRECTORY requires a value");
+                custom.workingDir = resolveBinaryPath(a[k + 1]).string();
+                k += 2;
+            } else if (key == "COMMENT") {
+                if (k + 1 < a.size()) custom.comment = a[k + 1];
+                k += 2;
+            } else if (key == "SOURCES" || key == "JOB_POOL" ||
+                       key == "JOB_SERVER_AWARE") {
+                if (key != "SOURCES" && k + 1 < a.size()) k += 2;
+                else ++k;
+                section = Section::None;
+            } else if (key == "COMMAND_EXPAND_LISTS" || key == "VERBATIM" ||
+                       key == "USES_TERMINAL") {
+                ++k;
+            } else if (section == Section::Depends) {
+                for (const std::string& part : splitList(a[k]))
+                    custom.depends.push_back(part);
+                ++k;
+            } else {
+                ++k;
+            }
+        }
+        if (custom.workingDir.empty())
+            custom.workingDir = scope->binDir.string();
+        custom.sourceDir = scope->srcDir;
+        custom.binaryDir = scope->binDir;
+        customTargets[name] = custom;
+        customTargetOrder.push_back(name);
+    }
+
+    void execAddDependencies(const Command& cmd) {
+        std::vector<std::string> a = flattenLists(expandArgs(cmd.args));
+        if (a.size() < 2)
+            throw FatalError(where(cmd) +
+                             "add_dependencies() requires a target and dependency");
+        if (customTargets.count(a[0])) {
+            CustomTarget& custom = customTargets[a[0]];
+            for (size_t k = 1; k < a.size(); ++k)
+                custom.depends.push_back(a[k]);
+            return;
+        }
+        Target& target = requireTarget(a[0], cmd);
+        for (size_t k = 1; k < a.size(); ++k)
+            target.dependencies.push_back(a[k]);
+    }
+
+    bool compileTryExecutable(const std::string& compiler,
+                              const std::vector<fs::path>& sources,
+                              const fs::path& executable,
+                              const std::vector<std::string>& flags,
+                              std::string& output) {
+        fs::create_directories(executable.parent_path());
+        std::vector<std::string> argv = {compiler};
+        argv.insert(argv.end(), flags.begin(), flags.end());
+        for (const fs::path& source : sources)
+            argv.push_back(source.string());
+        argv.push_back("-o");
+        argv.push_back(executable.string());
+
+        fs::path captureDir = makeTemporaryCaptureDir();
+        fs::path outFile = captureDir / "stdout";
+        fs::path errFile = captureDir / "stderr";
+        int result = runProcessCapture(argv, executable.parent_path(), outFile,
+                                        errFile);
+        output = readTextFile(outFile) + readTextFile(errFile);
+        std::error_code ec;
+        fs::remove_all(captureDir, ec);
+        return result == 0 && fs::exists(executable, ec);
+    }
+
+    bool checkOpenMPLanguage(const std::string& language,
+                             const std::string& flag, std::string& output) {
+        const std::string compilerVar =
+            language == "CXX" ? "VMAKE_CXX_COMPILER" : "VMAKE_C_COMPILER";
+        const std::string sourceName =
+            language == "CXX" ? "openmp-check.cpp" : "openmp-check.c";
+        const std::string source =
+            language == "CXX"
+                ? "#include <omp.h>\nint main() { return omp_get_max_threads() > 0 ? 0 : 1; }\n"
+                : "#include <omp.h>\nint main(void) { return omp_get_max_threads() > 0 ? 0 : 1; }\n";
+        fs::path dir = buildDir / "vmake_try_compile" / "openmp";
+        fs::create_directories(dir);
+        fs::path sourcePath = dir / sourceName;
+        {
+            std::ofstream of(sourcePath, std::ios::binary | std::ios::trunc);
+            of << source;
+        }
+        return compileTryExecutable(getVar(compilerVar), {sourcePath},
+                                    dir / ("openmp-check-" + language +
+                                           executableSuffix()),
+                                    {flag}, output);
+    }
+
+    void execTryCompile(const Command& cmd) {
+        std::vector<std::string> a = expandArgs(cmd.args);
+        if (a.size() < 3)
+            throw FatalError(
+                where(cmd) +
+                "try_compile() requires RESULT_VAR, bindir and source file(s)");
+        std::string resultVar = a[0];
+        fs::path binaryDir = resolveBinaryPath(a[1]);
+
+        std::vector<fs::path> sources;
+        std::vector<std::string> flags;
+        bool sourcesKeyword = false;
+        for (size_t k = 2; k < a.size(); ++k) {
+            std::string key = toUpper(a[k]);
+            if (key == "SOURCES") {
+                sourcesKeyword = true;
+            } else if (key == "CMAKE_FLAGS" || key == "COMPILE_DEFINITIONS" ||
+                       key == "LINK_OPTIONS") {
+                // CMAKE_FLAGS commonly contains -DFOO=bar; forwarding it to
+                // the compiler is only valid for compiler-style flags.
+                while (k + 1 < a.size()) {
+                    std::string next = toUpper(a[k + 1]);
+                    if (next == "SOURCES" || next == "CMAKE_FLAGS" ||
+                        next == "COMPILE_DEFINITIONS" || next == "LINK_OPTIONS" ||
+                        next == "OUTPUT_VARIABLE" || next == "COPY_FILE")
+                        break;
+                    std::string value = a[++k];
+                    if (key == "CMAKE_FLAGS" && value.rfind("-D", 0) == 0)
+                        continue;
+                    flags.push_back(value);
+                }
+            } else if (key == "OUTPUT_VARIABLE" || key == "COPY_FILE") {
+                if (k + 1 < a.size()) ++k;
+            } else if (key == "CMAKE_STANDARD") {
+                if (k + 1 < a.size()) {
+                    ++k;
+                    flags.push_back("-std=c++" + a[k]);
+                }
+            } else if (key == "COPY_FILE_ERROR" || key == "CXX_STANDARD") {
+                if (k + 1 < a.size()) ++k;
+            } else {
+                sources.push_back(resolveSourcePath(a[k]));
+            }
+        }
+        (void)sourcesKeyword;
+
+        if (sources.empty()) {
+            setVar(resultVar, "FALSE");
+            return;
+        }
+
+        std::error_code ec;
+        std::string safeName = sanitizeRuleName(resultVar);
+        fs::path workDir = buildDir / "vmake_try_compile" / safeName;
+        fs::create_directories(workDir, ec);
+        if (ec) {
+            printWarning("try_compile: cannot create work directory '" +
+                         workDir.string() + "': " + ec.message());
+            setVar(resultVar, "FALSE");
+            return;
+        }
+        fs::path executable = workDir / ("try" + executableSuffix());
+
+        bool hasC = false, hasCXX = false;
+        for (const fs::path& source : sources) {
+            std::string ext = toLower(source.extension().string());
+            if (ext == ".c") hasC = true;
+            else hasCXX = true;
+        }
+        std::string compiler = getVar(hasCXX || !hasC ? "VMAKE_CXX_COMPILER"
+                                                      : "VMAKE_C_COMPILER");
+        std::vector<std::string> compileFlags = flags;
+        if (hasCXX) {
+            std::string standard = getVar("VMAKE_CXX_STANDARD");
+            if (standard.empty()) standard = "17";
+            compileFlags.insert(compileFlags.begin(), "-std=c++" + standard);
+        }
+
+        std::string output;
+        bool ok = false;
+        try {
+            ok = compileTryExecutable(compiler, sources, executable,
+                                      compileFlags, output);
+        } catch (const std::exception& e) {
+            output = e.what();
+        }
+        setVar(resultVar, ok ? "TRUE" : "FALSE");
+        if (!ok && logEnabled(LogLevel::VerboseLvl)) {
+            printStatus("try_compile(" + resultVar + ") failed");
+            if (!output.empty()) std::cerr << output;
+        }
+        if (!binaryDir.empty()) {
+            // Keep the requested bindir meaningful without generating a full
+            // nested CMake project for the simple source-file form.
+            fs::create_directories(binaryDir, ec);
+        }
+    }
+
     // ---- command dispatch ----
 
     void execSimple(const Command& cmd) {
@@ -1179,6 +2273,211 @@ struct Interp {
                 setVar(a[2], std::to_string(splitList(getVar(a[1])).size()));
                 return;
             }
+            auto needVar = [&](size_t minArgs) {
+                if (a.size() < minArgs)
+                    throw FatalError(where(cmd) + "list(" + a[0] +
+                                     ") has too few arguments");
+            };
+            if (sub == "get") {
+                needVar(4);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                int idx = std::stoi(a[2]);
+                if (idx < 0) idx += static_cast<int>(parts.size());
+                if (idx < 0 || idx >= static_cast<int>(parts.size()))
+                    throw FatalError(where(cmd) +
+                                     "list(GET) index out of range: " + a[2]);
+                setVar(a[3], parts[static_cast<size_t>(idx)]);
+                return;
+            }
+            if (sub == "find") {
+                needVar(4);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                int found = -1;
+                for (size_t i = 0; i < parts.size(); ++i)
+                    if (parts[i] == a[2]) { found = static_cast<int>(i); break; }
+                setVar(a[3], std::to_string(found));
+                return;
+            }
+            if (sub == "join") {
+                needVar(4);
+                setVar(a[3], joinStrings(splitList(getVar(a[1])), a[2]));
+                return;
+            }
+            if (sub == "insert") {
+                needVar(3);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                int idx = std::stoi(a[2]);
+                if (idx < 0) idx += static_cast<int>(parts.size());
+                if (idx < 0 || idx > static_cast<int>(parts.size()))
+                    throw FatalError(where(cmd) +
+                                     "list(INSERT) index out of range: " + a[2]);
+                parts.insert(parts.begin() + idx, a.begin() + 3, a.end());
+                setVar(a[1], joinStrings(parts, ";"));
+                return;
+            }
+            if (sub == "remove_item") {
+                needVar(3);
+                std::vector<std::string> removed(a.begin() + 2, a.end());
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                parts.erase(std::remove_if(parts.begin(), parts.end(),
+                                           [&](const std::string& v) {
+                                               return std::find(removed.begin(),
+                                                                removed.end(),
+                                                                v) != removed.end();
+                                           }),
+                            parts.end());
+                setVar(a[1], joinStrings(parts, ";"));
+                return;
+            }
+            if (sub == "remove_at") {
+                needVar(3);
+                std::set<int> indices;
+                int size = static_cast<int>(splitList(getVar(a[1])).size());
+                for (size_t k = 2; k < a.size(); ++k) {
+                    int idx = std::stoi(a[k]);
+                    if (idx < 0) idx += size;
+                    if (idx >= 0 && idx < size) indices.insert(idx);
+                }
+                std::vector<std::string> old = splitList(getVar(a[1]));
+                std::vector<std::string> parts;
+                for (size_t i = 0; i < old.size(); ++i)
+                    if (!indices.count(static_cast<int>(i))) parts.push_back(old[i]);
+                setVar(a[1], joinStrings(parts, ";"));
+                return;
+            }
+            if (sub == "reverse" || sub == "sort") {
+                needVar(2);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                if (sub == "reverse") {
+                    std::reverse(parts.begin(), parts.end());
+                } else {
+                    // CMake's default sort is lexicographic; COMPARE and
+                    // ORDER options are accepted for compatibility.
+                    bool numeric = false;
+                    bool descending = false;
+                    for (size_t k = 2; k + 1 < a.size(); ++k) {
+                        std::string opt = toUpper(a[k]);
+                        if (opt == "COMPARE")
+                            numeric = toUpper(a[k + 1]) == "NUMERIC";
+                        else if (opt == "ORDER")
+                            descending = toUpper(a[k + 1]) == "DESCENDING";
+                    }
+                    if (numeric) {
+                        std::stable_sort(
+                            parts.begin(), parts.end(),
+                            [](const std::string& x, const std::string& y) {
+                                char* ex = nullptr;
+                                char* ey = nullptr;
+                                double dx = std::strtod(x.c_str(), &ex);
+                                double dy = std::strtod(y.c_str(), &ey);
+                                if (ex == x.c_str() || ey == y.c_str())
+                                    return x < y;
+                                return dx < dy;
+                            });
+                    } else {
+                        std::stable_sort(parts.begin(), parts.end());
+                    }
+                    if (descending) std::reverse(parts.begin(), parts.end());
+                }
+                setVar(a[1], joinStrings(parts, ";"));
+                return;
+            }
+            if (sub == "remove_duplicates") {
+                needVar(2);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                std::set<std::string> seen;
+                std::vector<std::string> unique;
+                for (const std::string& p : parts)
+                    if (seen.insert(p).second) unique.push_back(p);
+                setVar(a[1], joinStrings(unique, ";"));
+                return;
+            }
+            if (sub == "sublist") {
+                needVar(5);
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                int begin = std::stoi(a[2]);
+                int length = std::stoi(a[3]);
+                if (begin < 0) begin += static_cast<int>(parts.size());
+                if (begin < 0 || begin > static_cast<int>(parts.size()))
+                    throw FatalError(where(cmd) +
+                                     "list(SUBLIST) begin index out of range: " +
+                                     a[2]);
+                int end = length < 0 ? static_cast<int>(parts.size())
+                                     : begin + length;
+                if (end < begin || end > static_cast<int>(parts.size()))
+                    throw FatalError(where(cmd) +
+                                     "list(SUBLIST) length out of range: " + a[3]);
+                setVar(a[4],
+                       joinStrings(std::vector<std::string>(
+                                       parts.begin() + begin, parts.begin() + end),
+                                   ";"));
+                return;
+            }
+            if (sub == "filter") {
+                // list(FILTER <var> INCLUDE|EXCLUDE REGEX <pattern>)
+                if (a.size() < 5 || toUpper(a[3]) != "REGEX" ||
+                    (toUpper(a[2]) != "INCLUDE" &&
+                     toUpper(a[2]) != "EXCLUDE"))
+                    throw FatalError(
+                        where(cmd) +
+                        "list(FILTER) requires INCLUDE|EXCLUDE REGEX <pattern>");
+                const bool keepMatch = toUpper(a[2]) == "INCLUDE";
+                std::regex re;
+                try {
+                    re = std::regex(a[4]);
+                } catch (const std::regex_error&) {
+                    throw FatalError(where(cmd) +
+                                     "invalid list(FILTER) regex: " + a[4]);
+                }
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                std::vector<std::string> filtered;
+                for (const std::string& p : parts) {
+                    bool matches = std::regex_search(p, re);
+                    if (matches == keepMatch) filtered.push_back(p);
+                }
+                setVar(a[1], joinStrings(filtered, ";"));
+                return;
+            }
+            if (sub == "transform") {
+                // list(TRANSFORM <var> <ACTION> [args...] [OUTPUT_VARIABLE out])
+                if (a.size() < 3)
+                    throw FatalError(where(cmd) +
+                                     "list(TRANSFORM) requires an action");
+                std::string action = toUpper(a[2]);
+                std::string outVar = a[1];
+                for (size_t k = 3; k + 1 < a.size(); ++k)
+                    if (toUpper(a[k]) == "OUTPUT_VARIABLE") outVar = a[k + 1];
+                std::vector<std::string> parts = splitList(getVar(a[1]));
+                for (std::string& p : parts) {
+                    if (action == "TOUPPER")
+                        p = toUpper(p);
+                    else if (action == "TOLOWER")
+                        p = toLower(p);
+                    else if (action == "STRIP")
+                        p = trim(p);
+                    else if (action == "APPEND" && a.size() >= 4)
+                        p += a[3];
+                    else if (action == "PREPEND" && a.size() >= 4)
+                        p = a[3] + p;
+                    else if (action == "REPLACE" && a.size() >= 5) {
+                        try {
+                            p = std::regex_replace(
+                                p, std::regex(a[3]), a[4],
+                                std::regex_constants::format_sed);
+                        } catch (const std::regex_error&) {
+                            throw FatalError(
+                                where(cmd) +
+                                "invalid list(TRANSFORM REPLACE) regex: " + a[3]);
+                        }
+                    } else {
+                        throw FatalError(where(cmd) +
+                                         "unsupported list(TRANSFORM) action '" +
+                                         a[2] + "'");
+                    }
+                }
+                setVar(outVar, joinStrings(parts, ";"));
+                return;
+            }
             printStatus("vmake: 'list(" + a[0] +
                         ")' is not supported yet, ignored");
             return;
@@ -1273,6 +2572,7 @@ struct Interp {
             Target t;
             t.name = tname;
             t.srcDir = scope->srcDir;
+            t.binaryDir = scope->binDir;
             size_t srcStart = 1;
             if (name == "add_library") {
                 t.type = Target::Type::StaticLibrary;
@@ -1527,10 +2827,33 @@ struct Interp {
             execInstall(cmd);
             return;
         }
-        if (name == "find_package" || name == "add_custom_command" ||
-            name == "add_custom_target" || name == "try_compile") {
-            printStatus("vmake: '" + cmd.name +
-                        "' is not supported yet, ignored");
+        if (name == "find_program" || name == "find_path" ||
+            name == "find_library") {
+            execFind(cmd);
+            return;
+        }
+        if (name == "find_package") {
+            execFindPackage(cmd);
+            return;
+        }
+        if (name == "execute_process") {
+            execExecuteProcess(cmd);
+            return;
+        }
+        if (name == "add_custom_command") {
+            execAddCustomCommand(cmd);
+            return;
+        }
+        if (name == "add_custom_target") {
+            execAddCustomTarget(cmd);
+            return;
+        }
+        if (name == "add_dependencies") {
+            execAddDependencies(cmd);
+            return;
+        }
+        if (name == "try_compile") {
+            execTryCompile(cmd);
             return;
         }
         throw FatalError(where(cmd) + "unknown command '" + cmd.name + "'");
@@ -1615,6 +2938,45 @@ struct Interp {
                 std::error_code ec;
                 fs::remove(resolveSourcePath(a[k]), ec);
             }
+            return;
+        }
+        if (sub == "copy" || sub == "copy_if_different") {
+            if (a.size() < 3)
+                throw FatalError(where(cmd) +
+                                 "file(" + a[0] + ") requires <src> <dst>");
+            // CMake accepts multiple sources followed by a destination directory.
+            fs::path dst = resolveSourcePath(a.back());
+            bool dirDst = a.size() > 3 || fs::is_directory(dst);
+            if (dirDst) fs::create_directories(dst);
+            for (size_t k = 1; k + 1 < a.size(); ++k) {
+                fs::path src = resolveSourcePath(a[k]);
+                fs::path target = dirDst ? dst / src.filename() : dst;
+                if (sub == "copy_if_different" && fs::exists(target)) {
+                    std::error_code ec;
+                    if (fs::file_size(src, ec) == fs::file_size(target, ec))
+                        continue;
+                }
+                fs::create_directories(target.parent_path());
+                fs::copy_file(src, target,
+                              fs::copy_options::overwrite_existing);
+            }
+            return;
+        }
+        if (sub == "rename") {
+            if (a.size() < 3)
+                throw FatalError(where(cmd) + "file(RENAME) requires <old> <new>");
+            fs::rename(resolveSourcePath(a[1]), resolveSourcePath(a[2]));
+            return;
+        }
+        if (sub == "download") {
+            if (a.size() < 3)
+                throw FatalError(where(cmd) + "file(DOWNLOAD) requires <url> <file>");
+            fs::path out = resolveSourcePath(a[2]);
+            if (!out.parent_path().empty()) fs::create_directories(out.parent_path());
+            std::string cmdline = "curl -L --fail --retry 2 -o \"" +
+                                  out.string() + "\" \"" + a[1] + "\"";
+            if (std::system(cmdline.c_str()) != 0)
+                throw FatalError(where(cmd) + "file(DOWNLOAD) failed: " + a[1]);
             return;
         }
         printStatus("vmake: 'file(" + a[0] +
@@ -1819,6 +3181,19 @@ struct Interp {
         std::set<std::string> seen;
         std::function<void(const std::string&)> add =
             [&](const std::string& entry) {
+                if (entry == "Threads::Threads" || entry == "Threads") {
+                    std::string threadFlags = getVar("CMAKE_THREAD_LIBS_INIT");
+                    if (!threadFlags.empty()) libs.push_back(threadFlags);
+                    return;
+                }
+                if (entry == "OpenMP::OpenMP_CXX" ||
+                    entry == "OpenMP::OpenMP_C") {
+                    std::string language =
+                        entry == "OpenMP::OpenMP_C" ? "C" : "CXX";
+                    std::string flags = getVar("OpenMP_" + language + "_FLAGS");
+                    if (!flags.empty()) libs.push_back(flags);
+                    return;
+                }
                 auto it = targets.find(entry);
                 if (it != targets.end()) {
                     if (!seen.insert(entry).second) return;
@@ -2009,6 +3384,114 @@ struct Interp {
         return v;
     }
 
+    bool isKnownTargetName(const std::string& name) const {
+        return targets.count(name) || customTargets.count(name) ||
+               name == "all" || name == "install";
+    }
+
+    std::string targetFileExpression(const std::string& entry) const {
+        const std::string prefix = "$<TARGET_FILE:";
+        if (entry.rfind(prefix, 0) == 0 && entry.size() > prefix.size() + 1 &&
+            entry.back() == '>') {
+            std::string name =
+                entry.substr(prefix.size(), entry.size() - prefix.size() - 1);
+            auto it = targets.find(name);
+            if (it != targets.end())
+                return outputPath(it->second).generic_string();
+        }
+        return std::string();
+    }
+
+    // Return the Ninja path for a DEPENDS/add_dependencies entry. The second
+    // value is true for target aliases, which belong after "||".
+    std::pair<std::string, bool> resolveNinjaDependency(
+        const std::string& entry, const fs::path& sourceDir,
+        const fs::path& binaryDir) const {
+        if (entry.empty()) return {entry, false};
+        if (isKnownTargetName(entry)) return {entry, true};
+        std::string targetFile = targetFileExpression(entry);
+        if (!targetFile.empty()) return {targetFile, false};
+
+        fs::path p(entry);
+        if (p.is_absolute()) {
+            std::string normalized = p.lexically_normal().generic_string();
+            return {normalized, false};
+        }
+
+        fs::path sourceCandidate = sourceDir / p;
+        fs::path binaryCandidate = binaryDir / p;
+        if (outputProducers.count(pathKey(binaryCandidate)))
+            return {binaryCandidate.lexically_normal().generic_string(), false};
+        if (outputProducers.count(pathKey(sourceCandidate)))
+            return {sourceCandidate.lexically_normal().generic_string(), false};
+
+        std::error_code ec;
+        if (fs::exists(sourceCandidate, ec))
+            return {sourceCandidate.lexically_normal().generic_string(), false};
+        if (fs::exists(binaryCandidate, ec))
+            return {binaryCandidate.lexically_normal().generic_string(), false};
+
+        // CMake resolves a non-target relative DEPENDS entry against the
+        // current source directory unless it is a known generated output.
+        return {sourceCandidate.lexically_normal().generic_string(), false};
+    }
+
+    struct NinjaDependencies {
+        std::vector<std::string> inputs;
+        std::vector<std::string> orderOnly;
+    };
+
+    NinjaDependencies collectNinjaDependencies(
+        const std::vector<std::string>& entries, const fs::path& sourceDir,
+        const fs::path& binaryDir) const {
+        NinjaDependencies result;
+        std::set<std::string> seenInputs, seenOrderOnly;
+        for (const std::string& entry : entries) {
+            auto resolved =
+                resolveNinjaDependency(entry, sourceDir, binaryDir);
+            if (resolved.first.empty()) continue;
+            if (resolved.second) {
+                if (seenOrderOnly.insert(pathKey(fs::path(resolved.first))).second)
+                    result.orderOnly.push_back(resolved.first);
+            } else if (seenInputs.insert(pathKey(fs::path(resolved.first))).second) {
+                result.inputs.push_back(resolved.first);
+            }
+        }
+        return result;
+    }
+
+    void writeNinjaDependencies(std::ostringstream& o,
+                                const NinjaDependencies& deps) const {
+        for (const std::string& input : deps.inputs)
+            o << " " << escapeNinjaPath(input);
+        writeNinjaOrderOnly(o, deps.orderOnly);
+    }
+
+    void writeNinjaOrderOnly(
+        std::ostringstream& o, const std::vector<std::string>& orderOnly) const {
+        if (orderOnly.empty()) return;
+        o << " ||";
+        for (const std::string& input : orderOnly)
+            o << " " << escapeNinjaPath(input);
+    }
+
+    std::string customCommandShell(const CommandList& commands,
+                                    const std::string& workingDir) const {
+        std::string result;
+        if (!workingDir.empty()) {
+#ifdef _WIN32
+            result = "cd /d " + quoteCommandArg(workingDir) + " && ";
+#else
+            result = "cd " + quoteCommandArg(workingDir) + " && ";
+#endif
+        }
+        for (size_t i = 0; i < commands.size(); ++i) {
+            if (i) result += " && ";
+            result += joinCommandLine(commands[i]);
+        }
+        return result;
+    }
+
     void generateNinjaFile() {
         fs::create_directories(buildDir / "bin");
         fs::create_directories(buildDir / "lib");
@@ -2077,6 +3560,59 @@ struct Interp {
         o << "  command = $VORTEX $in\n";
         o << "  description = RUN $in\n\n";
 
+        // One rule per add_custom_command block. Commands run in sequence and
+        // the working directory is explicit, independent of Ninja's CWD.
+        for (size_t ci = 0; ci < customCommands.size(); ++ci) {
+            const CustomCommand& cc = customCommands[ci];
+            const std::string rule = "vmake_cc_" + std::to_string(ci);
+            o << "rule " << rule << "\n";
+            o << "  command = "
+              << escapeNinjaValue(ninjaShellCommand(cc.commands, cc.workingDir))
+              << "\n";
+            o << "  description = "
+              << escapeNinjaValue(cc.comment.empty()
+                                      ? "Custom command $out"
+                                      : cc.comment)
+              << "\n\n";
+            if (cc.outputs.empty()) continue;
+            for (const std::string& output : cc.outputs) {
+                std::error_code ec;
+                fs::create_directories(
+                    fs::path(output).parent_path(), ec);
+            }
+            o << "build";
+            for (size_t oi = 0; oi < cc.outputs.size(); ++oi) {
+                o << (oi == 0 ? " " : " | ")
+                  << escapeNinjaPath(cc.outputs[oi]);
+            }
+            o << ": " << rule;
+            NinjaDependencies deps = collectNinjaDependencies(
+                cc.depends, cc.sourceDir, cc.binaryDir);
+            writeNinjaDependencies(o, deps);
+            o << "\n\n";
+        }
+
+        // Phony custom targets always run their command block. Dependencies
+        // are ordinary Ninja inputs, and `ninja <name>` works directly.
+        for (const std::string& name : customTargetOrder) {
+            const CustomTarget& ct = customTargets.at(name);
+            const std::string rule = "vmake_ct_" + sanitizeRuleName(name);
+            o << "rule " << rule << "\n";
+            o << "  command = "
+              << escapeNinjaValue(ninjaShellCommand(ct.commands, ct.workingDir))
+              << "\n";
+            o << "  description = "
+              << escapeNinjaValue(ct.comment.empty()
+                                      ? "Custom target " + name
+                                      : ct.comment)
+              << "\n\n";
+            o << "build " << escapeNinjaPath(name) << ": " << rule;
+            NinjaDependencies deps = collectNinjaDependencies(
+                ct.depends, ct.sourceDir, ct.binaryDir);
+            writeNinjaDependencies(o, deps);
+            o << "\n\n";
+        }
+
         const std::string config = toUpper(getVar("VMAKE_BUILD_TYPE"));
 
         for (const std::string& tname : targetOrder) {
@@ -2132,6 +3668,12 @@ struct Interp {
                   << ": vtcc";
                 for (const std::string& r : rels)
                     o << " " << escapeNinjaPath(r);
+                const std::vector<std::string> orderDeps = targetOrderDeps(t);
+                if (!orderDeps.empty()) {
+                    o << " ||";
+                    for (const std::string& dep : orderDeps)
+                        o << " " << escapeNinjaPath(dep);
+                }
                 o << "\n  ENTRY = " << escapeNinjaValue(entryRel) << "\n\n";
                 o << "build " << escapeNinjaPath(tname + "-run") << ": vrun "
                   << escapeNinjaPath(entryRel) << "\n\n";
@@ -2189,6 +3731,7 @@ struct Interp {
 
             std::vector<std::string> objs;
             std::set<std::string> seenObj;
+            const std::vector<std::string> orderDeps = targetOrderDeps(t);
             for (const fs::path& src : t.sources) {
                 std::string ext = toLower(src.extension().string());
                 if (ext == ".h" || ext == ".hpp" || ext == ".hxx" ||
@@ -2201,7 +3744,13 @@ struct Interp {
                 bool isC = (ext == ".c");
                 o << "build " << escapeNinjaPath(obj) << ": "
                   << (isC ? "cc" : "cxx") << " "
-                  << escapeNinjaPath(src.string()) << "\n";
+                  << escapeNinjaPath(src.string());
+                if (!orderDeps.empty()) {
+                    o << " ||";
+                    for (const std::string& dep : orderDeps)
+                        o << " " << escapeNinjaPath(dep);
+                }
+                o << "\n";
                 if (!isC) o << "  STD = " << escapeNinjaValue(stdStr) << "\n";
                 o << "  FLAGS = " << escapeNinjaValue(isC ? cFlags : cxxFlags)
                   << "\n";
@@ -2286,6 +3835,10 @@ struct Interp {
             o << " "
               << escapeNinjaPath(
                      outputPath(targets.at(tname)).generic_string());
+        }
+        for (const std::string& name : customTargetOrder) {
+            if (customTargets.at(name).all)
+                o << " " << escapeNinjaPath(name);
         }
         o << "\n\n";
         o << "default all\n";

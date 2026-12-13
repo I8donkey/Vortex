@@ -1,0 +1,35 @@
+# Ordered-set queries, mutation results and set algebra.
+set s;
+print(s.empty());
+print(s.insert(3));
+print(s.insert(3));
+print(s.insert(1));
+print(s);
+print(s.erase(3));
+print(s.erase(3));
+print(s.count(1));
+s.clear();
+print(s.len());
+print(s.empty());
+
+set a = {1, 2, 3};
+set b = {3, 4, 5};
+print(a.min());
+print(a.max());
+print(a.count(2));
+print(a.contains(9));
+print(a.union(b));
+print(a.intersection(b));
+print(a.difference(b));
+print(a.symmetric_difference(b));
+print(a.is_subset(b));
+print(a.is_superset(b));
+print(a.is_disjoint(b));
+set c = a.copy();
+c.insert(9);
+print(a);
+print(c);
+print(a.is_subset(c));
+print(c.is_superset(a));
+print(a.is_disjoint(c));
+print("done");

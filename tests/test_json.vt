@@ -13,6 +13,13 @@ print(json.stringify_str("a\"b"));
 print(json.stringify_int(7));
 print(json.stringify_bool(true));
 print(json.stringify_bool(false));
+print(json.stringify(7));
+print(json.stringify(3.25));
+print(json.stringify(true));
+print(json.stringify(false));
+print(json.stringify_str("a\"b"));
+print(json.stringify("a\"b"));
+print(json.stringify(None));
 # parse_array：JSON 数组 → 字符串列表
 object arr = json.parse_array("[\"apple\", \"banana\", \"cherry\"]");
 print(len(arr));

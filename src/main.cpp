@@ -272,6 +272,13 @@ static void dump_stmt(const Stmt* s, int i) {
             std::cout << "\n";
             break;
         }
+        case StmtKind::GlobalDecl: {
+            auto* g = static_cast<const GlobalDeclStmt*>(s);
+            std::cout << ind(i) << "Global";
+            for (const auto& name : g->names) std::cout << " " << name;
+            std::cout << "\n";
+            break;
+        }
         case StmtKind::FunctionDef: {
             auto f = static_cast<const FunctionDefStmt*>(s);
             std::cout << ind(i) << "FunctionDef " << f->name << "(";

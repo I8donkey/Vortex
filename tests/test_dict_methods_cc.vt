@@ -1,0 +1,49 @@
+# Dict mutation and copy methods shared by both backends.
+object d = {1: 10, 2: 20};
+print(d.empty());
+print(d.erase(1));
+print(d.erase(99));
+print(d);
+d.put(3, 30);
+object e = d.copy();
+e.put(4, 40);
+print(d);
+print(e);
+d.update(e);
+print(d);
+d.clear();
+print(d.empty());
+print(d);
+
+object s = {"a": "alpha", "b": "beta"};
+print(s.erase("a"));
+print(s);
+s.clear();
+print(s);
+
+object iv = {1: "one", 2: "two"};
+object iv2 = iv.copy();
+iv2.put(3, "three");
+print(iv.get_str(1));
+print(iv2.get_str(3));
+object empty = dict();
+empty.put(7, 70);
+print(empty);
+
+d.put(2, 20);
+s.put("b", "beta");
+print(d.get(2, 99));
+print(d.get(404, 99));
+print(d.pop(2, 99));
+print(d.pop(2, 99));
+print(d.setdefault(3, 77));
+print(d.setdefault(3, 30));
+print(d);
+print(s.get("b", "def"));
+print(s.get("zz", "def"));
+print(s.setdefault("c", "gamma"));
+print(s.setdefault("c", "other"));
+print(s.pop("c", "missing"));
+print(s.pop("c", "missing"));
+print(s);
+print("done");

@@ -1,0 +1,44 @@
+# test_compound_assign.vt - compound stores through fields and containers
+class Box {
+    int v;
+    def init(self, v) { self.v = v; }
+}
+
+Box b = Box(1);
+b.v += 4;
+print(b.v);
+b.v -= 2;
+print(b.v);
+b.v *= 4;
+print(b.v);
+b.v /= 2;
+print(b.v);
+
+list a = [1, 2];
+a[0] += 5;
+a[1] *= 4;
+print(a[0]);
+print(a[1]);
+
+dict d = {"x": 3, 7: 10};
+d["x"] += 6;
+d[7] -= 4;
+print(d["x"]);
+print(d[7]);
+
+int n = 100;
+n //= 7;
+print(n);
+n %= 9;
+print(n);
+n &= 3;
+print(n);
+n |= 8;
+print(n);
+n ^= 2;
+print(n);
+n <<= 1;
+print(n);
+n >>= 2;
+print(n);
+print("done");

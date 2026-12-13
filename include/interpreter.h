@@ -37,6 +37,8 @@ class Environment {
     ValuePtr& lookup(const std::string& name);
     // 赋值：必须先存在
     void assign(const std::string& name, ValuePtr value);
+    // Whether the name resolves to a const binding (aliases follow targets).
+    bool is_const(const std::string& name) const;
     // 是否存在
     bool has(const std::string& name) const;
     // 删除
@@ -49,9 +51,12 @@ class Environment {
     std::vector<std::string> all_names() const;
 
     Environment* parent() { return parent_; }
+    void set_function_scope(bool v) { function_scope_ = v; }
+    bool is_function_scope() const { return function_scope_; }
 
    private:
     Environment* parent_ = nullptr;
+    bool function_scope_ = false;
     std::unordered_map<std::string, std::pair<ValuePtr, bool>>
         vars_;  // value, is_const
     // 引用别名：name -> (定义目标的作用域, 目标变量名)
@@ -100,14 +105,20 @@ class Interpreter {
     void exec_source(const std::string& src);
 
     // 用户定义函数调用（供扩展模块在子线程/回调中调用用户函数）
-    ValuePtr call_user_function(const FunctionValue* fn, const ValueVec& args);
-    ValuePtr call_user_function_with_env(const FunctionDefStmt* def,
-                                         const ValueVec& args,
-                                         Environment* parent_env);
+    ValuePtr call_user_function(
+        const FunctionValue* fn, const ValueVec& args,
+        const std::unordered_map<std::string, ValuePtr>* kwargs = nullptr);
+    ValuePtr call_user_function_with_env(
+        const FunctionDefStmt* def, const ValueVec& args,
+        Environment* parent_env,
+        const std::unordered_map<std::string, ValuePtr>* kwargs = nullptr);
 
    private:
     Environment globals_;
-    Environment* current_env_ = &globals_;
+    // Each OS thread has its own execution-environment slot. Worker threads
+    // must never overwrite the main thread's current scope (which may point
+    // into a stack-allocated block).
+    Environment*& current_env_ref();
 
     // 运行时错误定位（gcc/clang 风格 file:line:col: error: 消息 + 源码上下文）
     int cur_line_ = 0, cur_col_ = 0;  // 当前正在执行的语句位置
@@ -118,8 +129,9 @@ class Interpreter {
     // <caret>"；无源码行时退回纯消息
     std::string format_error(const std::string& msg) const;
 
-    // 调用栈的命名参数（用于内置方法如 sort 的 cmp 关键字）
-    std::vector<std::unordered_map<std::string, ValuePtr>> kwarg_stack_;
+    // Named-keyword frames are per-thread because calls on the main thread
+    // and worker threads must not pop each other's frames.
+    std::vector<std::unordered_map<std::string, ValuePtr>>& kwarg_stack_ref();
 
     // 已注册的标准库模块（供 import 使用）
     std::unordered_map<std::string, ValuePtr> std_modules_;
@@ -141,9 +153,9 @@ class Interpreter {
     // 由本解释器持有并执行的 Program（供模块导入复用，保活函数 def 指针）
     std::shared_ptr<Program> held_prog_;
 
-    // 当前正在处理的异常（供 `raise;` 重抛）
-    std::string cur_exc_type_;
-    std::string cur_exc_msg_;
+    // 当前正在处理的异常（供 `raise;` 重抛）；每线程独立。
+    std::string& cur_exc_type_ref();
+    std::string& cur_exc_msg_ref();
 
     // 加载用户源码模块（import 未命中 std_modules_ 时）；失败抛 RuntimeError
     ValuePtr load_user_module(const std::string& module);
@@ -167,14 +179,15 @@ class Interpreter {
         Interpreter* interp;
         Environment saved;
         explicit ScopeGuard(Interpreter* i, Environment* new_env) : interp(i) {
-            interp->current_env_ = new_env;
+            interp->current_env_ref() = new_env;
         }
         ~ScopeGuard() {
             // 回到父作用域
-            if (interp->current_env_ && interp->current_env_->parent())
-                interp->current_env_ = interp->current_env_->parent();
+            Environment*& env = interp->current_env_ref();
+            if (env && env->parent())
+                env = env->parent();
             else
-                interp->current_env_ = &interp->globals_;
+                env = &interp->globals_;
         }
     };
 

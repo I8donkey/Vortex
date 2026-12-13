@@ -1,0 +1,32 @@
+int x = 1;
+global x;
+global counter = 0;
+counter += 1;
+def f() {
+    int x = 5;
+    global x;
+    x = 2;
+}
+f();
+print(x);
+print(counter);
+
+def nested_global() {
+    int x = 5;
+    if (true) {
+        global x;
+        x = 11;
+    }
+    print(x);
+}
+nested_global();
+print(x);
+
+int y = 10;
+object g = lambda() {
+    global y;
+    y += 5;
+};
+g();
+print(y);
+print("done");

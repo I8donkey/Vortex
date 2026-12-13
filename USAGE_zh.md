@@ -78,9 +78,7 @@ vtcc build prog.vt -o prog.exe --debug
 # prog.exe 携带 DWARF 信息：函数断点、调用栈、近似行号（LLVM 23 格式）。
 ```
 
-**模块** —— 用户模块（`import <名称>;`）会被内联进编译单元；`import` 在入口脚本所在目录与当前目录查找 `<名称>.vt`/`.vtp`。模块自身的 `import` 以**该模块所在目录**为基准解析，因此模块可以导入同目录的兄弟模块。
-
-已知限制：跨模块调用目前支持数值参数，但传/返 `str` 会触发 LLVM 校验失败（`Call parameter type does not match function signature`）。字符串相关逻辑请暂放在入口文件中；`vmake --run`（解释器）没有此限制。
+**模块** —— 用户模块（`import <名称>;`）会被内联进编译单元；`import` 在入口脚本所在目录、当前目录及各自的 `vt_modules/` 查找 `<名称>.vt`/`.vtp`。模块自身的 `import` 以**该模块所在目录**为基准解析，因此模块可以导入同目录的兄弟模块。未显式标注类型的函数参数会根据调用点和字符串拼接用法推断，跨模块传递/返回 `str` 已支持。
 
 **优化示例**
 
@@ -241,7 +239,7 @@ print(mymath.add(2, 3));
 - 解析顺序：先内置/扩展模块，再按**脚本所在目录 / 当前目录 / 两者的 `vt_modules/`**查找 `<name>.vt` 或 `<name>.vtp`。模块内部的 `import` 以**该模块所在目录**为基准解析，因此兄弟模块不受调用方 cwd 影响。
 - `.vtp` 里的条目名为 `<name>.vt`（即 `vtpm pack mymath.vt` 默认产物）。
 - 模块顶层 `def`/常量/全局 成为模块成员；解释器每次 `import` 执行一次并缓存。
-- 编译器（`vtcc`）同样支持：把模块源码内联进编译单元，模块函数以 `模块名.函数名` 静态链接。类型层面用户函数参数/返回支持 `int`/`float`/`str`/`bool`；但跨模块传 `str` 目前会触发 LLVM 校验失败（见 2.2）。编译端 `int / int` 与解释器一致为真除，`//`、`%` 两端均为 Python floor 语义。
+- 编译器（`vtcc`）同样支持：把模块源码内联进编译单元，模块函数以 `模块名.函数名` 静态链接。类型层面用户函数参数/返回支持 `int`/`float`/`str`/`bool`，未标注参数可由调用点推断。编译端 `int / int` 与解释器一致为真除，`//`、`%` 两端均为 Python floor 语义。
 
 ### 2.5 `vmake` — 构建工具
 
@@ -272,7 +270,7 @@ vmake --build build -j 8
 vmake --install build
 ```
 
-支持的脚本命令：`vmake_minimum_required`、`project`、`set`/`unset`/`list`、`add_executable`、`add_library`、`target_sources`、`target_include_directories`、`target_link_libraries`、`target_compile_definitions`、`target_compile_options`、`target_link_options`、`set_target_properties`、`if`/`elseif`/`else`、`foreach`、`include`、`add_subdirectory`、`message`、`file(GLOB/MAKE_DIRECTORY/WRITE)`、`get_filename_component`、`configure_file`、`install`。
+支持的脚本命令：`vmake_minimum_required`、`project`、`set`/`unset`/`list`（`APPEND`、`PREPEND`、`LENGTH`、`GET`、`FIND`、`JOIN`、`INSERT`、`REMOVE_ITEM`、`REMOVE_AT`、`REVERSE`、`SORT`、`REMOVE_DUPLICATES`、`SUBLIST`、`FILTER`、`TRANSFORM`）、`add_executable`、`add_library`、`target_sources`、`target_include_directories`、`target_link_libraries`、`target_compile_definitions`、`target_compile_options`、`target_link_options`、`add_dependencies`、`set_target_properties`、`if`/`elseif`/`else`、`foreach`、`include`、`add_subdirectory`、`message`、`file(GLOB/MAKE_DIRECTORY/WRITE/COPY/RENAME/DOWNLOAD)`、`get_filename_component`、`configure_file`、`install`、`find_program`/`find_path`/`find_library`、`find_package(Threads|OpenMP)`、`execute_process`、`add_custom_command(OUTPUT)`、`add_custom_target`，以及 `try_compile`（源文件形式）。`${CMAKE_COMMAND}`、`${CMAKE_SOURCE_DIR}`、`${CMAKE_BINARY_DIR}` 及当前目录变体映射到对应的 vmake 路径。
 
 **Vortex（`.vt`）目标。** 源文件为 `.vt` 的目标用 `vtcc` 编译：
 
@@ -298,7 +296,7 @@ ninja -C build vtapp-run   # 等价的 Ninja 目标
 - `VMAKE_VTCC` / `VMAKE_VORTEX` 指定工具；默认优先用 `vmake` 同目录的可执行文件，否则用 `PATH` 上的 `vtcc` / `vortex`。
 - `--run` 读取配置时写出的 `<build>/vmake_run.txt` 来定位所选目标的入口脚本。
 
-暂未实现：`find_package`、`add_custom_command`、`add_custom_target`、`try_compile`（会提示并跳过）。相关变量：`VMAKE_CXX_COMPILER`、`VMAKE_C_COMPILER`、`VMAKE_CXX_FLAGS`、`VMAKE_C_FLAGS`、`VMAKE_CXX_STANDARD`、`VMAKE_BUILD_TYPE`、`VMAKE_INSTALL_PREFIX`、`VMAKE_VTCC`、`VMAKE_VORTEX`，以及带 `<CONFIG>` 后缀的变体。
+限制：内置生成器只有 `Ninja`；除 Threads/OpenMP 外的 `find_package` 不会加载 CMake 包配置，只会将对应 `*_FOUND` 置为 `FALSE`；`add_custom_command` 仅支持 `OUTPUT` 形式（不支持 `TARGET`/`PRE_BUILD` 形式）；`try_compile` 支持直接编译源文件，不支持嵌套完整 CMake 工程。相关变量：`VMAKE_CXX_COMPILER`、`VMAKE_C_COMPILER`、`VMAKE_CXX_FLAGS`、`VMAKE_C_FLAGS`、`VMAKE_CXX_STANDARD`、`VMAKE_BUILD_TYPE`、`VMAKE_INSTALL_PREFIX`、`VMAKE_VTCC`、`VMAKE_VORTEX`，以及带 `<CONFIG>` 后缀的变体。
 
 示例工程：`vmake/examples/hello`（C++）与 `vmake/examples/vtapp`（Vortex）。
 
@@ -330,6 +328,91 @@ int v = 5;
 try { int z = int("bad"); }
 catch(e) { print("caught: " + e); }
 ```
+
+### 3.0.1 参数默认值
+
+普通函数和类方法都可以用 `名字 = 表达式` 声明默认参数：
+
+```vt
+def greet(name, prefix = "hello") { return prefix + ":" + name; }
+print(greet("bob"));          # hello:bob
+print(greet("bob", "hi"));    # hi:bob
+```
+
+默认表达式会在函数/方法注册时求值一次，并在每次调用省略该实参时再次求值。它位于外围（调用者/注册处）作用域，求值时不会绑定前面的形参名。`vtcc` 会根据非整数默认值推断未显式声明的参数类型；缺少必填参数时在编译期报错。
+
+### 3.0.2 命名参数与可变参数
+
+调用时可以在位置参数之后按形参名传值：
+
+```vt
+def greet(name, prefix = "hello") { return prefix + ":" + name; }
+print(greet(prefix = "yo", name = "bob"));   # yo:bob
+
+class Box {
+    def init(self, value = 5) { self.value = value; }
+}
+Box b = Box(value = 9);
+```
+
+命名参数适用于普通函数、方法、构造器和 lambda。同一个形参不能同时通过位置和命名传值；未知参数名以及仍缺少的必填参数都会报错。
+
+末尾的 `*name` 形参把剩余位置参数收集为一个 list，不能通过命名方式传入。
+
+```vt
+def collect(first, *rest) { print(first); print(rest); }
+collect(1, 2, 3);   # 1 / [2, 3]
+```
+
+`list.sort(lo = 0, hi = len(list), cmp = callback)` 原地排序 `[lo, hi)` 区间。回调接收两个元素，当第一个元素应排在第二个之前时返回 `1`/`true`。`cmp` 可以是 lambda 或具名函数，也可以作为第三个位置参数传入。未提供回调时按元素自然顺序比较。
+
+### 3.0.3 常量
+
+`const name = value;` 与 `const type name = value;` 定义只读绑定，必须提供初值。两个后端都会拒绝对常量名赋值、通过引用别名修改，以及通过 `@name`/`~ptr` 写入。对于 list、dict 和对象，该限制保护的是绑定本身，不递归禁止修改其内容。
+
+### 3.0.4 容器方法与 range
+
+两个后端支持一致的核心容器方法：
+
+- 列表：`append(value[, pos])`、`append(value, count, pos)`、`insert(pos, value)`、`erase(lo[, hi])`（`hi` 含端点）、`clear`、`reverse`、`sort`、`shuffle([lo, hi[, seed]])`、`replace(old, new)` 或 `replace(lo, hi, list)`、`begin`、`end`、`slice(lo[, hi])`（`hi` 不含端点）、`copy`、`contains`、`find`、`count`、`remove`、`len`、`sum([lo, hi])`、`mean([lo, hi])`。
+- 字典：`put`、`get`（可带默认值）、`get_str`、`contains`/`has`、`erase`、`pop`（可带默认值）、`setdefault`、`keys`、`values`、`items`、`popitem`、`clear`、`empty`、`copy`、`update`、`len`、`dict.fromkeys(keys[, default])`。
+- 集合：`add`/`insert`、`remove`/`erase`、`contains`/`has`、`count`、`min`、`max`、`lower_bound`、`upper_bound`、`empty`、`clear`、`copy`、`union`、`intersection`、`difference`、`symmetric_difference`、`is_subset`、`is_superset`、`is_disjoint`、`len`。
+- 无序集合（`undset`）：`insert`、`erase`、`contains`、`count`、`empty`、`clear`、`rehash`、`copy`、`union`、`intersection`、`difference`、`symmetric_difference`、`is_subset`、`is_superset`、`is_disjoint`、`len`。遍历顺序不固定。
+- 栈：`push`、`pop`、`top`、`empty`、`len`、`clear`、`contains`、`copy`。
+- 队列：`push`、`pop`、`front`、`back`、`empty`、`len`、`clear`、`contains`、`copy`。
+- 字符串：`append(text[, pos])`、`append(char, count, pos)`、`erase(lo, hi)`、`replace(old, new)` 或 `replace(lo, hi, text)`、`find`、`count`、`slice`、`to_list`、`len`。两个后端的修改方法都会写回接收者变量。
+- 序对/元组：`pair<A, B>(a, b)`、`tuple<A, B, ...>(...)`（显式类型声明也可用 `{...}` 花括号初始化）；序对用 `.first`/`.second`，元组用 `get<0>(t)`、`t.get(i)` 或 `t[i]` 读取字段；另有 `len` 与 `swap(other)`。
+- 二进制缓冲区（`bin`）：`bin(str)` 按原始字节复制，`bin(int)` 生成 8 字节小端表示，`bin.encode(text)` 是字符串静态工厂；支持 `append`（字节或另一个 `bin`）、`erase`、`len`、`find`、`count`、`replace`（模式替换或区间替换）、`slice`、`hex`、`decode`、字节下标与 `b[i] = value`、`+` 拼接和 `==` 比较。打印时输出原始字节。
+
+```vt
+list<int> xs = [3, 1, 2, 1];
+xs.append(4);
+xs.insert(1, 9);
+print(xs.contains(2));   # true
+print(xs.find(1));       # 2
+print(xs.count(1));      # 2
+xs.reverse();
+list<int> part = xs.slice(1, 4);   # 新列表，结束下标不含
+xs.erase(0, 1);                    # 删除下标 0..1（含端点）
+
+dict d = {1: 10, 2: 20};
+d.put(3, 30);
+dict copy = d.copy();
+d.erase(1);
+print(d.empty());
+```
+
+`list<str>` 与 `list<float>` 的 `contains`、`find`、`count`、`remove` 和默认 `sort` 均按元素值比较。`range(start, end[, step])` 生成整数列表，`end` 不含；步长为 0 是运行时错误。字符字面量与 `char(code)`/`unichar(code)` 按文本打印；`int(c)` 得到码点，`str(c)` 得到对应字符串（`char` 为单字节，`unichar` 编码为 UTF-8）。
+
+`format(value[, spec])` 支持整数的 `X`/`x` 十六进制与 `.Nf` 定点格式（如 `format(255, "X")` → `"FF"`，`format(3.14159, ".2f")` → `"3.14"`）。不带格式说明时 `format(x)` 与 `str(x)` 相同，可用于 list、dict、pair、tuple 等复合值。`isinstance(value, "TypeName")` 使用与 `type()` 相同的类型显示名；类实例还会匹配其所有祖先类。
+
+`dict` 字面量写作 `{key: value, ...}`；规范中的 `dict d = [(k, v), ...]` 序对列表形式以及 `dict([(k, v), ...])` 也可用。下标读取带运行时检查：字典缺键抛出 `KeyError`，list/tuple/str/bin 越界抛出 `IndexError`；带默认值的 `get` 不会抛异常。
+
+`uint(x)`/`ulong(x)`（以及 `ushort` 声明别名）生成无符号 64 位值；当任一操作数为无符号值时，十进制打印、`str()`、`format(..., "x")`、算术、`//`、`%`、位移和比较均按无符号语义处理。`0xFFFFFFFFFFFFFFFF` 等十六进制整数字面量同样是无符号值。声明会保留初值的动态符号性（`uint x = -1` 仍表现为有符号 `int`，而 `ulong y = ulong(-1)` 保持无符号）。`enumerate(list[, start])` 返回 `(下标, 值)` 对，`zip(a, b, ...)` 返回元组；二者都可下标访问、通过 `.first`/`.second` 或元组下标解包，并可用 `for` 遍历。
+
+### 3.0.5 删除与重绑定名字
+
+`del x` 删除绑定；再次读取 `x` 会报错，直到重新声明。同一作用域内重新声明会复用原存储，因此捕获过它的闭包能看到新值。`del ~p` 将引用/地址别名指向的目标标记为 `None`；`del *` 清空当前作用域。函数内的 `global x;` 将 `x` 绑定到外层模块作用域；模块顶层的 `global x = value;` 等价于普通全局声明。
 
 ### 3.1 类与继承
 
@@ -403,7 +486,7 @@ print($100);                                  # 14
 print(2.5[4]);                                # 2
 ```
 
-> 注：`.vt` 的引用/地址变量与后缀、方括号、自定义符号运算符目前只有**解释器**支持；`vtcc` 编译时会给出明确错误。
+> 注：`.vt` 的引用/地址变量与后缀、方括号、自定义符号运算符现在均由解释器和 `vtcc` 支持。`vtcc` 目前要求引用别名的初值必须是具有存储的变量；不支持的形式会在编译期给出明确错误。
 
 ### 3.2.1 引用变量与地址变量
 
@@ -425,6 +508,10 @@ print(~p);       # 6
 - `~name` 声明引用别名，初值必须是变量；对 `name` 的读、写、复合赋值都转发到目标变量。
 - `@name` 声明地址变量，初值可以是变量名或一个 `@x` 地址；用 `~name` 读写。
 - 别名可以链式传递（`int ~y = x; int ~z = y;` 后写 `z` 即写 `x`）。
+
+`del x, y;` 删除名字绑定；之后再读取或给被删除的名字赋值都会报错。`del *;` 只清空当前作用域。`del ~p;` 不删除地址变量本身，而是把它指向的目标置为 `None`（读取时打印 `None`）；之后重新赋值即可恢复普通值。
+
+在函数或 lambda 内，`global x;` 把 `x` 直接绑定到同名模块级变量，从而绕过同名局部变量。可写成 `global a, b;` 一次声明多个名字；对应模块级变量必须已经存在。在模块顶层，`global x = 初值;` 也会作为显式的模块级变量声明接受。
 
 ### 3.3 类型推导（`auto`）与解构
 
@@ -613,6 +700,14 @@ print(random.randint(1, 6));
 
 提供线程、互斥锁、原子量、channel、线程池。
 
+- `run(fn)`、`join(thread)`、`detach(thread)`、`sleep(ms)`、`yield()`、`id()`、`hardware()`。
+- `mutex()`、`lock(m)`、`unlock(m)`、`trylock(m)`。
+- `atomic(v)`、`atomic_get(a)`、`atomic_set(a, v)`、`atomic_add(a, delta)`、`atomic_cas(a, expected, desired)` → bool。
+- `channel(capacity=0)`、`send(ch, value)`、`recv(ch)`、`try_recv(ch)`、`close(ch)`、`len(ch)`。
+- `pool(n)`、`pool_submit(pool, fn)`、`pool_size(pool)`、`pool_shutdown(pool)`。
+
+原生编译器目前支持整数 channel 负载和整数原子值。`try_recv` 在通道为空时返回 `None`；有值结果可打印、可与 `None` 比较，也可作为整数参与算术运算。
+
 ### 4.5 `log`
 
 结构化日志工具。
@@ -749,28 +844,37 @@ print(regex.find_all("\\d+", "a1b2c3"));   # 1, 2, 3
 print(regex.replace("\\d+", "x7", "[N]")); # x[N]
 ```
 
-### 4.12 `json`（标量导向子集）
+### 4.12 `json`（递归解析与序列化）
 
-JSON 标量的解析与字符串化。对象/数组完整往返暂未在编译器支持；标量读取两端均可用。
+支持标量、数组和对象的递归解析；标量读取接口两端均可用。
 
 | 函数                                                              | 返回        | 说明                |
 | --------------------------------------------------------------- | --------- | ----------------- |
 | `valid(s)`                                                      | bool      | 是否为合法 JSON        |
+| `parse(s)`                                                      | value     | 递归解析对象/数组/标量      |
+| `get(s, key)`                                                   | str       | 读取顶层成员；嵌套值保留 JSON 文本 |
 | `parse_str(s)`                                                  | str       | 解析 JSON 字符串字面量    |
 | `parse_int(s)` / `parse_float(s)`                               | int/float | 解析 JSON 数字        |
 | `parse_bool(s)`                                                 | bool      | 解析 true/false     |
+| `parse_array(s)`                                                | list      | 旧版数组转字符串列表辅助接口   |
 | `stringify_str(v)`                                              | str       | 字符串 JSON 转义       |
 | `stringify_int(v)` / `stringify_float(v)` / `stringify_bool(v)` | str       | 标量转 JSON          |
-| `stringify(v)`                                                  | str       | 自动识别标量→JSON（仅解释器） |
+| `stringify(v)`                                                  | str       | 标量、列表/元组或字典转 JSON |
 
 ```vt
 import json;
 print(json.parse_str("\"hi\\n\""));
 print(json.parse_int("42"));
 print(json.stringify_str("a\"b"));   # "a\"b"
+
+object user = json.parse("{\"name\":\"Alice\",\"tags\":[\"a\",\"b\"]}");
+print(json.get(user, "name"));       # Alice
+print(json.get(user, "tags"));       # ["a","b"]
+print(json.stringify(user));         # 合法紧凑 JSON
+print(json.stringify([1, "x", true]));
 ```
 
-> 说明：`json.stringify`（自动类型识别）仅解释器可用；带类型的 `stringify_*` 及 `parse_*`/`valid` 在编译器中可用。
+> 说明：解释器中 `json.parse` 返回原生 dict/list/标量；编译器将解析结果保存为规范 JSON 文本，`json.get` 对字符串成员返回解码文本，对嵌套对象/数组返回紧凑 JSON 文本，`json.stringify` 原样返回该文本。两个后端都可递归序列化列表、元组和字符串键字典；字典成员顺序不固定。
 
 ### 4.13 `base64`
 
@@ -859,7 +963,9 @@ print(game2d.image_size(img));      # (80, 60)
 
 - `count_fields(line, sep=",") -> int`、`field_at(line, index, sep=",") -> str`
 
-- `quote(field, sep=",") -> str`、`parse_line(line) -> str`
+- `quote(field, sep=",") -> str`、`parse_line(line, sep=",") -> str`：解析带引号的字段并输出规范化 CSV
+
+- `row(line, sep=",") -> list[str]`：把一行拆成字符串列表
 
 ```vt
 import csv;
@@ -934,7 +1040,7 @@ str body = net.http_get("https://httpbin.org/get");
 
 `tests/runtest.ps1` 自动发现 `tests/*.vt`，两种校验方式：
 
-- **正确性测试（推荐）**：存在 `tests/<name>.expected` 时，断言解释器退出码为 0 且 stdout 精确等于期望内容（CRLF/末尾换行不敏感）。新增测试只需放入一对 `Foo.vt` + `Foo.expected` 即被自动纳入回归。
+- **正确性测试（推荐）**：存在 `tests/<name>.expected` 时，断言解释器退出码为 0 且 stdout 精确等于期望内容（CRLF/末尾换行不敏感）。若该名字同时位于编译器白名单，还会用 `vtcc` 构建并将原生输出与解释器对比。新增测试只需放入一对 `Foo.vt` + `Foo.expected` 即被自动纳入回归。
 - **golden 测试**：无 `.expected` 时用 `vtcc` 编译并运行（含 `--debug` 复核），将 stdout/stderr 与解释器对比，保证两端语义一致。
 
 常用参数：
@@ -962,10 +1068,10 @@ powershell -ExecutionPolicy Bypass -File runtest.ps1 -JUnit report.xml # 生成 
 
 > `extdef` 用例（`test_ffi`）会链接 DLL，套件运行前会把 `bin/libzlib.dll` 复制到编译产物旁边。
 
-预期收尾（共发现 73 项；Unix 跳过 `test_ffi` 时为 72 项）：
+预期收尾（所有被选中的测试通过；`[n/N]` 总数会随新增测试增长）：
 
 ```
-[1/73] errtest ... ok
+[1/N] errtest ... ok
 ...
 ================================
 ALL PASS

@@ -598,6 +598,12 @@ static ValuePtr apply_arith(
 // 解决上面引用 ULong/ULong 未枚举问题，简化：只要是 UInt 就算 unsigned
 
 ValuePtr value_add(const ValuePtr& a, const ValuePtr& b) {
+    // Byte sequences concatenate element-wise.
+    if (a->type == ValueType::Bin && b->type == ValueType::Bin) {
+        std::vector<unsigned char> bytes = a->bin_val;
+        bytes.insert(bytes.end(), b->bin_val.begin(), b->bin_val.end());
+        return Value::make_bin(bytes);
+    }
     // 字符串拼接：任一侧是字符串/错误对象时，另一侧按字符串形式拼接（如 "x" + 5
     // -> "x5"）
     if (a->type == ValueType::Str || a->type == ValueType::UniStr ||
