@@ -129,20 +129,28 @@ static std::vector<std::string> scan_vt_extdef_libs(const std::string& src) {
     return out;
 }
 
-#ifdef _WIN32
-// 执行命令并捕获 stdout
+// 执行命令并捕获 stdout（Windows 用 _popen，POSIX 用 popen）
 static std::string run_capture(const std::string& cmd) {
     std::string out;
+#ifdef _WIN32
     // 额外包裹一层引号：cmd.exe /c 对以引号开头的命令行会剥掉首尾引号
     FILE* f = _popen(("\"" + cmd + "\"").c_str(), "r");
+#else
+    FILE* f = popen(cmd.c_str(), "r");
+#endif
     if (!f) return out;
     char buf[4096];
     size_t n;
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+#ifdef _WIN32
     _pclose(f);
+#else
+    pclose(f);
+#endif
     return out;
 }
 
+#ifdef _WIN32
 // 用 objdump -p 读取 PE 导入的 DLL 名列表
 static std::vector<std::string> scan_pe_imports(const std::string& file) {
     std::vector<std::string> names;
