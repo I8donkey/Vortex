@@ -608,6 +608,8 @@ ninja -C build vtapp-run       # 等价的运行目标
 - **调试**：`F5` 以 `--debug` 编译后交 **LLDB** 调试（批处理 `run; bt`），崩溃时打印调用栈。从 PATH 找 `lldb`，可由环境变量 `VORTEX_DEBUGGER` 指定调试器。
 - **其他**：中/英双语界面、亮/暗主题，语言与主题偏好自动持久化。
 
+发布包已捆绑 Qt 运行库：Linux 下直接运行 `vortex-editor`（包装脚本会设置 `QT_PLUGIN_PATH` 指向随包的平台插件），Windows 运行 `vortex_editor.exe`，macOS 打开 `Vortex.app`；只需桌面环境（X11/Wayland），无需另行安装 Qt。
+
 ---
 
 ## VS Code 插件

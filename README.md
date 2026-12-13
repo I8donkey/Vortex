@@ -609,6 +609,11 @@ Every `.vt` source plus each transitively imported module is copied into `<build
 - **Debug**: `F5` rebuilds with `--debug` and drives **LLDB** (batch `run; bt`), printing the backtrace on crash. `lldb` is resolved from PATH and can be overridden via the `VORTEX_DEBUGGER` env var.
 - **Other**: English/Chinese UI, light/dark themes; language and theme preferences persist automatically.
 
+Release archives bundle the Qt runtime: start `vortex-editor` on Linux (the
+wrapper sets `QT_PLUGIN_PATH` for the bundled platform plugins), `vortex_editor.exe`
+on Windows, or `Vortex.app` on macOS. Only a desktop session (X11/Wayland) is
+required — no separate Qt installation.
+
 ---
 
 ## VS Code Extension

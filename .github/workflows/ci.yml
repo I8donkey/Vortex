@@ -109,10 +109,27 @@ jobs:
           version: 1.0
       - name: Install editor deps (Linux)
         if: runner.os == 'Linux' && inputs.create_release
-        uses: awalsh128/cache-apt-pkgs-action@latest
-        with:
-          packages: qt6-base-dev libgl1-mesa-dev libglew-dev libglu1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
-          version: 1.1
+        # Plain apt-get instead of a cached action: the cache variant silently
+        # skipped the install, so Qt/SDL were missing and vortex_editor was
+        # never built (the release then shipped without the editor).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev libgl1-mesa-dev libglew-dev libglu1-mesa-dev \
+            libx11-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev
+          # Needed to bundle a self-contained Linux editor package.
+          sudo apt-get install -y --no-install-recommends patchelf || true
+          sudo apt-get install -y --no-install-recommends qt6-qpa-plugins || \
+            echo "::warning::qt6-qpa-plugins not available; Qt platform plugins may be missing."
+          QT6_CMAKE_DIR=$(dpkg -L qt6-base-dev 2>/dev/null | grep 'Qt6/Qt6Config.cmake' | head -n1 | xargs -r dirname || true)
+          if [ -n "$QT6_CMAKE_DIR" ]; then
+            echo "Found Qt6 CMake config in $QT6_CMAKE_DIR"
+            echo "Qt6_DIR=$QT6_CMAKE_DIR" >> "$GITHUB_ENV"
+            echo "CMAKE_PREFIX_PATH=$(dirname "$QT6_CMAKE_DIR")" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Qt6Config.cmake not found after installing qt6-base-dev"
+          fi
       - name: Install LLVM (Linux)
         if: runner.os == 'Linux' && inputs.with_llvm
         run: |
@@ -253,6 +270,9 @@ jobs:
           cp build/bin/vmake staged/vmake/ 2>/dev/null || true
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vortex/ 2>/dev/null || true
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
+          if [ ! -x staged/vortex/vortex_editor ]; then
+            echo "::warning::vortex_editor was not built; this release will not include the IDE."
+          fi
           mkdir -p staged/vmake/examples
           cp -R vmake/examples/. staged/vmake/examples/ 2>/dev/null || true
           # Fail loudly instead of uploading an empty artifact: a missing
@@ -330,6 +350,62 @@ jobs:
                 exit 1
               fi
             done
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            # Bundle the Qt runtime so the archived editor starts on machines
+            # without Qt installed: RPATH=$ORIGIN resolves the copied libs and
+            # the launcher points Qt at the bundled platform plugins.
+            if [ -f staged/vortex/vortex_editor ]; then
+              collect_qt_libs() {
+                ldd "$1" 2>/dev/null | awk '/=> \//{print $3}' | sort -u |
+                  while IFS= read -r lib; do
+                    case "$lib" in
+                      */libQt6*|*/libicu*) cp -n "$lib" staged/vortex/ 2>/dev/null || true ;;
+                    esac
+                  done
+              }
+              QT_PLUGINS=$(qtpaths6 --query QT_INSTALL_PLUGINS 2>/dev/null || true)
+              if [ -z "$QT_PLUGINS" ]; then
+                QPA=$(dpkg -L qt6-qpa-plugins 2>/dev/null |
+                  grep '/platforms/libqxcb.so$' | head -n1 || true)
+                [ -n "$QPA" ] && QT_PLUGINS=$(dirname "$(dirname "$QPA")")
+              fi
+              if [ -n "$QT_PLUGINS" ] && [ -d "$QT_PLUGINS/platforms" ]; then
+                mkdir -p staged/vortex/plugins
+                cp -a "$QT_PLUGINS/platforms" staged/vortex/plugins/
+              else
+                echo "::warning::Qt platform plugins not found; the bundled editor may not start."
+              fi
+              collect_qt_libs staged/vortex/vortex_editor
+              for qpa in staged/vortex/plugins/platforms/*.so; do
+                [ -f "$qpa" ] && collect_qt_libs "$qpa"
+              done
+              if command -v patchelf >/dev/null 2>&1; then
+                patchelf --set-rpath "\$ORIGIN" staged/vortex/vortex_editor
+                for qpa in staged/vortex/plugins/platforms/*.so; do
+                  [ -f "$qpa" ] && \
+                    patchelf --set-rpath "\$ORIGIN:\$ORIGIN/../.." "$qpa"
+                done
+              else
+                echo "::warning::patchelf missing; relying on the launcher script."
+              fi
+              # Written with printf (not a heredoc) to keep YAML indentation
+              # without leaking leading spaces into the launcher script.
+              # shellcheck disable=SC2016  # launcher text must stay literal
+              printf '%s\n' \
+                '#!/bin/sh' \
+                'DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
+                'export LD_LIBRARY_PATH="$DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' \
+                'export QT_PLUGIN_PATH="$DIR/plugins"' \
+                'export QT_QPA_PLATFORM_PLUGIN_PATH="$DIR/plugins/platforms"' \
+                'exec "$DIR/vortex_editor" "$@"' \
+                > staged/vortex/vortex-editor
+              chmod +x staged/vortex/vortex-editor
+              qt_lib_count=0
+              for lib in staged/vortex/libQt6*.so.6; do
+                [ -e "$lib" ] && qt_lib_count=$((qt_lib_count + 1))
+              done
+              echo "Bundled Qt libraries: $qt_lib_count"
+            fi
           fi
           ls -la staged/vortex staged/vmake || true
       - name: Stage binaries (Windows)
