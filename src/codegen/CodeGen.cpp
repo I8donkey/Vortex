@@ -10716,6 +10716,21 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
         rtLib = "libvortex_runtime.a";
 #endif
     std::string cmd;
+    // Optional libraries resolved by the build system. Passing the absolute
+    // path (instead of -lsqlite3) keeps `-static` from rejecting MSYS2 import
+    // libraries such as libsqlite3.dll.a.
+    std::string linkLibs = "-lz";
+#ifdef _WIN32
+    linkLibs += " -lwinhttp";
+#endif
+#ifdef VORTEX_RT_SQLITE
+    linkLibs += std::string(" \"") + VORTEX_RT_SQLITE + "\"";
+#else
+    linkLibs += " -lsqlite3";
+#endif
+#ifdef VORTEX_LOCAL_OPT_LIB
+    linkLibs += std::string(" -L\"") + VORTEX_LOCAL_OPT_LIB + "\"";
+#endif
 #ifndef VORTEX_DEFAULT_GCC_DIR
 #define VORTEX_DEFAULT_GCC_DIR "D:/gcc"
 #endif
@@ -10729,16 +10744,15 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
           "\"" + extraArgs + " -o \"" + cfg.output + "\" -static -L\"" +
           gccDir + "/lib\" \"" + gccDir + "/lib/crt2.o" +
           "\" -lmingw32 -lgcc -lstdc++ -lmoldname -lmingwex -lmsvcrt" +
-          " -ladvapi32 -lshell32 -luser32 -lkernel32 -limagehlp -lws2_32" +
-          " -lz -lsqlite3 -lwinhttp -L\"" + gccDir + "/opt/lib\"";
+          " -ladvapi32 -lshell32 -luser32 -lkernel32 -limagehlp -lws2_32 " +
+          linkLibs;
     if (cfg.debug) cmd += " -g";
     int rc = std::system(cmd.c_str());
     if (rc != 0) return "[Link] lld failed (code " + std::to_string(rc) + ")";
 #else
     cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + " -o \"" +
           cfg.output +
-          "\" -static -static-libgcc -static-libstdc++ -pthread -lz -lsqlite3 "
-          "-lwinhttp -LD:/gcc/opt/lib";
+          "\" -static -static-libgcc -static-libstdc++ -pthread " + linkLibs;
     if (cfg.debug) cmd += " -g";
     int rc = std::system(cmd.c_str());
     if (rc != 0) return "[Link] g++ failed (code " + std::to_string(rc) + ")";

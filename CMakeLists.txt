@@ -309,10 +309,12 @@ elseif(ZLIB_FOUND)
 else()
     target_link_libraries(vortex_runtime PUBLIC z)
 endif()
-if(EXISTS "D:/gcc/opt/include/sqlite3.h" AND EXISTS "${VORTEX_SQLITE_INCLUDE}")
-    target_include_directories(vortex_runtime PRIVATE "D:/gcc/opt/include")
-    target_link_directories(vortex_runtime PUBLIC "D:/gcc/opt/lib")
-    target_link_libraries(vortex_runtime PUBLIC sqlite3)
+if(VORTEX_SQLITE_INCLUDE AND VORTEX_SQLITE_LIB)
+    target_include_directories(vortex_runtime PRIVATE ${VORTEX_SQLITE_INCLUDE})
+    target_link_libraries(vortex_runtime PUBLIC ${VORTEX_SQLITE_LIB})
+    if(EXISTS "D:/gcc/opt/lib")
+        target_link_directories(vortex_runtime PUBLIC "D:/gcc/opt/lib")
+    endif()
 endif()
 if(WIN32)
     target_link_libraries(vortex_runtime PUBLIC winhttp)
@@ -410,6 +412,15 @@ if(VORTEX_WITH_LLVM)
         )
         # vtcc 编译产物链接 vortex_runtime 库时使用其绝对路径
         target_compile_definitions(vtcc PRIVATE VORTEX_RT_LIB="$<TARGET_FILE:vortex_runtime>")
+        # Generated executables must link against the same optional libraries
+        # this build actually found. Passing the resolved absolute path avoids
+        # `-static` refusing to match a `lib*.dll.a` import library (MSYS2).
+        if(VORTEX_SQLITE_LIB)
+            target_compile_definitions(vtcc PRIVATE VORTEX_RT_SQLITE="${VORTEX_SQLITE_LIB}")
+        endif()
+        if(EXISTS "D:/gcc/opt/lib")
+            target_compile_definitions(vtcc PRIVATE VORTEX_LOCAL_OPT_LIB="D:/gcc/opt/lib")
+        endif()
 
         # ======= LLD：让 vtcc 生成的 exe 不用外部 g++，改用 LLVM 的 lld 链接 =======
         option(VORTEX_USE_LLD "Use CPM to build LLD, so generated exes link via lld instead of external g++" ON)

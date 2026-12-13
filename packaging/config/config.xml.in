@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Template rendered by .github/scripts/make_installer.py.
+     Placeholders use doubled braces around the name so the Qt Installer
+     Framework's own @TargetDir@-style variables stay untouched. -->
+<Installer>
+    <Name>Vortex</Name>
+    <Version>{{VERSION}}</Version>
+    <Title>Vortex {{VERSION}}</Title>
+    <Publisher>Vortex Language</Publisher>
+    <StartMenuDir>Vortex</StartMenuDir>
+    <!-- Install per user so no administrator rights are required. -->
+    <TargetDir>@HomeDir@/Vortex</TargetDir>
+    <AllowNonAsciiCharacters>true</AllowNonAsciiCharacters>
+    <RemoveTargetDir>false</RemoveTargetDir>
+</Installer>

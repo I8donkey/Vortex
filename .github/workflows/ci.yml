@@ -56,26 +56,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  prepare:
-    name: Prepare matrix
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    outputs:
-      matrix: ${{ steps.build-matrix.outputs.matrix }}
-    steps:
-      - name: Build matrix JSON
-        id: build-matrix
-        shell: bash
-        run: |
-          ALL='[
-            {"os":"ubuntu-latest","cc":"gcc","cxx":"g++","shell":"bash","generator":"Unix Makefiles","enabled":"${{ inputs.build_linux }}"},
-            {"os":"windows-latest","cc":"gcc","cxx":"g++","shell":"msys2 {0}","generator":"Ninja","enabled":"${{ inputs.build_windows }}"},
-            {"os":"macos-latest","cc":"clang","cxx":"clang++","shell":"bash","generator":"Unix Makefiles","enabled":"${{ inputs.build_macos }}"}
-          ]'
-          MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"]=="true"]}))')
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "selected matrix: $MATRIX"
-
   vscode-extension:
     name: Publish VS Code extension
     # Every pipeline run ships the extension too (unless explicitly disabled).
@@ -88,12 +68,30 @@ jobs:
 
   build:
     name: Build & test on ${{ matrix.os }}
-    needs: prepare
+    # Matrix entries carry the per-platform switch, so no extra "prepare" job
+    # has to spin up a runner just to serialise JSON.
+    if: ${{ matrix.enabled }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            generator: Unix Makefiles
+            enabled: ${{ inputs.build_linux }}
+          - os: windows-latest
+            cc: gcc
+            cxx: g++
+            generator: Ninja
+            enabled: ${{ inputs.build_windows }}
+          - os: macos-latest
+            cc: clang
+            cxx: clang++
+            generator: Unix Makefiles
+            enabled: ${{ inputs.build_macos }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -162,6 +160,16 @@ jobs:
           brew install llvm
           echo "LLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm" >> "$GITHUB_ENV"
 
+      # Keep the pacman download cache across runs: the package set is stable,
+      # so a warm cache removes most of the MSYS2 install time.
+      - name: Cache MSYS2 packages (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: C:\msys64\var\cache\pacman\pkg
+          key: ${{ runner.os }}-msys2-${{ inputs.create_release }}-${{ inputs.with_llvm }}
+          restore-keys: |
+            ${{ runner.os }}-msys2-
       - name: Install deps (Windows, MSYS2/MinGW)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -174,6 +182,7 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-ccache
             mingw-w64-x86_64-xz
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-zlib
@@ -197,8 +206,7 @@ jobs:
         shell: msys2 {0}
         run: echo "CMAKE_PREFIX_PATH=/mingw64" >> "$GITHUB_ENV"
 
-      - name: ccache (Unix)
-        if: runner.os != 'Windows'
+      - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.os }}-${{ inputs.with_llvm }}
@@ -232,6 +240,8 @@ jobs:
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
             -DVORTEX_WITH_LLVM=${{ inputs.with_llvm }} \
             -DVORTEX_BUILD_EDITOR=${{ inputs.create_release }} \
@@ -555,13 +565,86 @@ jobs:
           overwrite: true
           compression-level: 1
 
+  # Qt Installer Framework installers. This runs per OS on top of the staged
+  # artifacts, in parallel with each other, so it never extends the build
+  # job's critical path. A QIF failure is reported but must not block the
+  # plain zip release, hence the job-level continue-on-error.
+  installer:
+    name: Installer on ${{ matrix.os }}
+    needs: build
+    if: ${{ !cancelled() && inputs.create_release && matrix.enabled }}
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux
+            host: linux
+            enabled: ${{ inputs.build_linux }}
+          - os: windows-latest
+            target: windows
+            host: windows
+            enabled: ${{ inputs.build_windows }}
+          - os: macos-latest
+            target: macos
+            host: mac
+            enabled: ${{ inputs.build_macos }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download staged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: staged-${{ matrix.os }}
+          path: staged
+      # The QIF archives are ~100 MB; caching them keeps the step to seconds.
+      - name: Cache Qt Installer Framework
+        uses: actions/cache@v4
+        with:
+          path: qif
+          key: ${{ runner.os }}-qif-1
+      - name: Install Qt Installer Framework
+        shell: bash
+        run: |
+          if [ -z "$(find qif -name 'binarycreator*' -type f 2>/dev/null | head -n1)" ]; then
+            python -m pip install --quiet --disable-pip-version-check aqtinstall
+            python -m aqt install-tool --outputdir qif ${{ matrix.host }} desktop tools_ifw
+          fi
+          find qif -name 'binarycreator*' -type f
+      - name: Build installer
+        shell: bash
+        run: |
+          python .github/scripts/make_installer.py \
+            --staged staged \
+            --version "${{ inputs.version }}" \
+            --os ${{ matrix.target }} \
+            --outdir installer \
+            --qif-bin qif
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: installer/*
+          if-no-files-found: warn
+          overwrite: true
+          # Installers are already compressed; re-compressing only burns time.
+          compression-level: 0
+
   release:
     name: Release with test report
-    needs: build
+    needs: [build, installer]
     # Runs even when some tests failed; skipped only if the user disabled it.
     if: ${{ always() && inputs.create_release }}
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    # Extra headroom: downloads every artifact, including the installers.
+    timeout-minutes: 10
     permissions:
       contents: write
       models: read
@@ -590,6 +673,16 @@ jobs:
             ( cd "$d" && zip -qr "../vortex-$os.zip" vortex ) || true
             ( cd "$d" && zip -qr "../vmake-$os.zip" vmake ) || true
           done
+          # Installers arrive as dist/installer-<os>/<file>; flatten them so the
+          # release asset globs below pick them up.
+          shopt -s nullglob
+          installers=(installer-*/*)
+          if [ ${#installers[@]} -gt 0 ]; then
+            cp -f "${installers[@]}" .
+            echo "Bundled installers: ${installers[*]}"
+          else
+            echo "::warning::No Qt Installer Framework installers were produced."
+          fi
           shopt -s nullglob
           report_dirs=(test-report-*)
           if [ ${#report_dirs[@]} -gt 0 ]; then
@@ -726,5 +819,8 @@ jobs:
           body_path: release_notes.md
           files: |
             dist/*.zip
+            dist/*.exe
+            dist/*.run
+            dist/*.dmg
             dist/vscode-extension/*.vsix
             test_summary.md

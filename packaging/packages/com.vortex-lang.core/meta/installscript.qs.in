@@ -1,0 +1,30 @@
+// Rendered by .github/scripts/make_installer.py.
+// Shortcuts are best-effort: a failure here must never break the install.
+function Component()
+{
+}
+
+Component.prototype.createOperations = function()
+{
+    component.createOperations();
+    if ("{{SHORTCUTS}}" !== "1")
+        return;
+    var editor = "@TargetDir@/bin/{{EDITOR_EXE}}";
+    try {
+        if (typeof QFile !== "undefined" && QFile.exists(editor)) {
+            if (systemInfo.productType === "windows") {
+                component.addOperation("CreateShortcut", editor,
+                    "@StartMenuDir@/Vortex Editor.lnk",
+                    "workingDirectory=@TargetDir@/bin",
+                    "iconPath=@TargetDir@/bin/{{EDITOR_EXE}}");
+            } else if (systemInfo.kernelType === "linux") {
+                component.addOperation("CreateDesktopEntry",
+                    "vortex-editor.desktop",
+                    "Type=Application\nName=Vortex Editor\n" +
+                    "Exec=@TargetDir@/bin/{{EDITOR_EXE}}\nTerminal=false");
+            }
+        }
+    } catch (e) {
+        // Ignore: the binaries are installed either way.
+    }
+}

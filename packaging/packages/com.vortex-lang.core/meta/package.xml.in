@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Package>
+    <DisplayName>Vortex Core</DisplayName>
+    <Description>Vortex interpreter, vtcc compiler, vtpm package manager and the Qt editor.</Description>
+    <Version>{{VERSION}}</Version>
+    <ReleaseDate>{{DATE}}</ReleaseDate>
+    <Default>true</Default>
+    <Script>installscript.qs</Script>
+</Package>

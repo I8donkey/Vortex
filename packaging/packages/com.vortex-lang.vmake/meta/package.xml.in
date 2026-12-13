@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Package>
+    <DisplayName>Vortex vmake</DisplayName>
+    <Description>Small CMake-compatible build tool used to build Vortex and C/C++ projects.</Description>
+    <Version>{{VERSION}}</Version>
+    <ReleaseDate>{{DATE}}</ReleaseDate>
+    <Default>true</Default>
+    <Dependencies>com.vortex-lang.core</Dependencies>
+</Package>
