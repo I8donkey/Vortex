@@ -241,7 +241,7 @@ jobs:
           }
 
       - name: Stage binaries (Unix)
-        if: always()
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p bin staged/vortex staged/vmake
@@ -321,7 +321,7 @@ jobs:
           fi
           ls -la staged/vortex staged/vmake || true
       - name: Stage binaries (Windows)
-        if: always()
+        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           mkdir -p bin staged/vortex staged/vmake
