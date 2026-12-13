@@ -319,11 +319,16 @@ jobs:
               echo "--- $exe dependencies ---"
               otool -L "$exe" | head -20
               echo "--- $exe launch check ---"
-              "$exe" --help >/dev/null 2>&1 || "$exe" -h >/dev/null 2>&1 || {
-                echo "ERROR: $exe failed to launch from the staged archive"
+              # Some tools treat --help as a usage error (exit 1), so accept any
+              # normal exit: only loader failures (126/127) or signals (>=128)
+              # prove the binary cannot run on this machine.
+              rc=0
+              "$exe" --help >/dev/null 2>&1 || rc=$?
+              if [ "$rc" -ge 126 ]; then
+                echo "ERROR: $exe failed to launch from the staged archive (exit $rc)"
                 "$exe" --help || true
                 exit 1
-              }
+              fi
             done
           fi
           ls -la staged/vortex staged/vmake || true
