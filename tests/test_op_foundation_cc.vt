@@ -1,0 +1,30 @@
+# test_op_foundation_cc.vt - S0 双后端一致性地基（golden 用例，无 .expected）
+# 用法：放入 tests/ 且加入 runtest.ps1 白名单，比对 解释器 / vtcc / vtcc --debug 三方输出。
+# 预期：本文件在 S0 完成前应当失败（先把缺陷复现成红灯），S0 完成后与两侧一致。
+
+class Vec {
+    int x;
+    def init(self, x) { self.x = x; }
+}
+
+# ① 两个不同自定义符号，同一 (form, 左类型, 右类型)
+#    修复前：vtcc 的助记名都退化成 "unk"，第二个声明被静默丢弃（缺陷 D1）
+int operator(1) Vec a %% int k { return a.x * k; }
+int operator(1) Vec a $$ int k { return a.x + k; }
+
+# ② 整数别名拼写：修复前解释器的键不折叠，声明成为死代码（缺陷 D3）
+long operator(2) long a *** int b { return a * b + 1000; }
+
+# ③ uint 值应命中 operator int（决策 D2：整数别名折叠到同一重载槽）
+int operator(1) int a ++ int b { return a + b + 7; }
+
+# ④ double 声明与 float 运行值共享同一重载槽
+int operator(1) double a ~~ double b { return int(a / b); }
+
+Vec v = Vec(3);
+print(v %% 4);                 # 12
+print(v $$ 4);                 # 7
+print(5 *** 3);                # 1015
+print(uint(3) ++ uint(4));     # 14
+print(10.0 ~~ 2.0);            # 5
+print(type(uint(1)));          # uint（折叠只作用于重载键）

@@ -1,0 +1,3 @@
+# op_bind_conflict - 同一拼写两处不同 bind
+int operator(1) bind(4, left) int a %% int b { return a + b; }
+int operator(2) bind(6, left) int a %% int b { return a - b; }

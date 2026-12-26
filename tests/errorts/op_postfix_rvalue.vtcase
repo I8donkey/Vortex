@@ -1,0 +1,3 @@
+# op_postfix_rvalue - 后缀运算符需要左值
+def operator(1) int a `incr` { a += 2; }
+5 `incr`;

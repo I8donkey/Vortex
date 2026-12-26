@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace vortex {
@@ -137,6 +138,8 @@ enum class TokenType {
     ShrEq,
     // 自定义运算符符号（如 "++++"、"$"、"$$"）；text 保存完整符号
     CustomOp,
+    // 字母（词形）运算符：`delta`；text 保存去反引号后的名字
+    WordOp,
 
     // 特殊
     EndOfFile,
@@ -161,15 +164,33 @@ class Lexer {
     explicit Lexer(std::string source);
     std::vector<Token> tokenize();
 
+    // 宏替换列表等"片段"的裸词法扫描：不处理 $ 指令、不展开宏。
+    // 供 tokenize() 内部展开宏时使用。
+    std::vector<Token> tokenize_fragment();
+
     // 错误信息
     const std::vector<std::string>& errors() const { return errors_; }
 
    private:
+    struct CondFrame {
+        bool parent_active = true;
+        bool active = true;
+        bool taken = false;  // 本 if/elif 链是否已有分支命中
+        int line = 1;
+        int col = 1;
+    };
+
     std::string src_;
     size_t pos_ = 0;
     int line_ = 1;
     int col_ = 1;
+    size_t line_start_pos_ = 0;  // 当前逻辑行起点（用于识别行首 $ 指令）
     std::vector<std::string> errors_;
+
+    // 编译期指令状态（按文件隔离：每个 Lexer 实例一份）
+    std::unordered_map<std::string, std::string> macros_;
+    std::unordered_map<std::string, std::pair<int, int>> macro_pos_;
+    std::vector<CondFrame> cond_stack_;
 
     char peek(size_t off = 0) const;
     char advance();
@@ -182,6 +203,18 @@ class Lexer {
     Token make_string(char quote);
     Token make_char(char quote);
     Token make_identifier_or_keyword();
+    Token make_word_op();
+    Token make_symbol_run();
+    Token scan_one_token();
+
+    // ---- $ 指令 ----
+    bool at_logical_line_start(size_t start_pos) const;
+    bool active() const;
+    void handle_directive_line(std::vector<Token>& out);
+    bool eval_condition(const std::string& arg, int line, int col);
+    void expand_identifier(const Token& tok, std::vector<Token>& out,
+                           std::vector<std::string>& stack, int depth);
+    void patch_custom_ops(std::vector<Token>& toks);
 };
 
 // 工具

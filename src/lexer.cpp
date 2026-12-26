@@ -2,8 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iostream>
+#include <set>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
+
+#include "op_scan.h"
+#include "op_table.h"
 
 namespace vortex {
 
@@ -197,6 +203,8 @@ std::string token_type_name_str(TokenType t) {
             return ">>=";
         case TokenType::CustomOp:
             return "custom operator";
+        case TokenType::WordOp:
+            return "word operator";
         case TokenType::EndOfFile:
             return "EOF";
         default:
@@ -222,6 +230,7 @@ char Lexer::advance() {
     if (c == '\n') {
         ++line_;
         col_ = 1;
+        line_start_pos_ = pos_;
     } else {
         ++col_;
     }
@@ -527,6 +536,9 @@ static bool is_custom_op_char(char c) {
         case '>':
         case '=':
         case '!':
+        case '?':
+        case '~':
+        case '@':
         case '$':
             return true;
         default:
@@ -534,14 +546,542 @@ static bool is_custom_op_char(char c) {
     }
 }
 
-// Built-in operator spellings (these must keep their normal token types).
-static bool is_builtin_op_symbol(const std::string& s) {
-    static const char* kOps[] = {"+",  "-",  "*",  "/",  "//", "%",  "**", "&",
-                                 "&&", "|",  "||", "^",  "<",  "<<", "<=", ">",
-                                 ">>", ">=", "==", "!=", "=",  "!",  "=>"};
-    for (const char* op : kOps)
-        if (s == op) return true;
-    return false;
+// 历史行为：同一字符重复 >=2 且不是内置拼写时整体作为自定义符号保留。
+static bool is_legacy_custom_char(char c) {
+    switch (c) {
+        case '+':
+        case '-':
+        case '*':
+        case '/':
+        case '%':
+        case '&':
+        case '|':
+        case '^':
+        case '<':
+        case '>':
+        case '=':
+        case '!':
+        case '$':
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool is_legacy_custom_run(const std::string& s) {
+    if (s.size() < 2 || !is_legacy_custom_char(s[0])) return false;
+    for (char c : s)
+        if (c != s[0]) return false;
+    return true;
+}
+
+// 精确的内置拼写 -> token 类型映射（用于符号串切分）。
+static bool map_builtin_symbol(const std::string& s, TokenType& out) {
+    static const std::unordered_map<std::string, TokenType> kMap = {
+        {"+", TokenType::Plus},
+        {"-", TokenType::Minus},
+        {"*", TokenType::Star},
+        {"/", TokenType::Slash},
+        {"//", TokenType::SlashSlash},
+        {"%", TokenType::Percent},
+        {"**", TokenType::StarStar},
+        {"&", TokenType::Amp},
+        {"&&", TokenType::AmpAmp},
+        {"|", TokenType::Pipe},
+        {"||", TokenType::PipePipe},
+        {"^", TokenType::Caret},
+        {"<<", TokenType::Shl},
+        {">>", TokenType::Shr},
+        {"<", TokenType::Less},
+        {">", TokenType::Greater},
+        {"<=", TokenType::LessEq},
+        {">=", TokenType::GreaterEq},
+        {"==", TokenType::EqEq},
+        {"!=", TokenType::NotEq},
+        {"=", TokenType::Assign},
+        {"+=", TokenType::PlusEq},
+        {"-=", TokenType::MinusEq},
+        {"*=", TokenType::StarEq},
+        {"/=", TokenType::SlashEq},
+        {"//=", TokenType::SlashSlashEq},
+        {"%=", TokenType::PercentEq},
+        {"**=", TokenType::StarStarEq},
+        {"&=", TokenType::AmpEq},
+        {"|=", TokenType::PipeEq},
+        {"^=", TokenType::CaretEq},
+        {"<<=", TokenType::ShlEq},
+        {">>=", TokenType::ShrEq},
+        {"=>", TokenType::Arrow},
+        {"!", TokenType::Bang},
+        {"~", TokenType::Tilde},
+        {"@", TokenType::At},
+        {"?", TokenType::Question},
+        {":", TokenType::Colon},
+    };
+    auto it = kMap.find(s);
+    if (it == kMap.end()) return false;
+    out = it->second;
+    return true;
+}
+
+static std::string trim_str(std::string s) {
+    size_t b = 0, e = s.size();
+    while (b < e && std::isspace((unsigned char)s[b])) ++b;
+    while (e > b && std::isspace((unsigned char)s[e - 1])) --e;
+    return s.substr(b, e - b);
+}
+
+Token Lexer::make_symbol_run() {
+    int sl = line_, sc = col_;
+    size_t sp = pos_;
+    while (pos_ < src_.size() && is_custom_op_char(peek())) advance();
+    std::string run = src_.substr(sp, pos_ - sp);
+    Token t;
+    t.line = sl;
+    t.col = sc;
+    t.text = run;
+    TokenType tt;
+    if (map_builtin_symbol(run, tt))
+        t.type = tt;
+    else
+        t.type = TokenType::CustomOp;
+    return t;
+}
+
+Token Lexer::make_word_op() {
+    Token t;
+    t.type = TokenType::WordOp;
+    t.line = line_;
+    t.col = col_;
+    std::string name;
+    while (pos_ < src_.size() &&
+           (std::isalnum((unsigned char)peek()) || peek() == '_'))
+        name += advance();
+    if (name.empty() || peek() != '`') {
+        error("unterminated word operator (missing closing '`')");
+        while (pos_ < src_.size() && peek() != '\n') advance();
+        Token e;
+        e.type = TokenType::Error;
+        e.line = t.line;
+        e.col = t.col;
+        e.text = "`" + name;
+        return e;
+    }
+    advance();  // closing backtick
+    t.text = name;
+    return t;
+}
+
+// 扫描一个非空白 token；调用前 pos_ 位于 token 起始处。
+Token Lexer::scan_one_token() {
+    char c = peek();
+    if (std::isdigit((unsigned char)c)) return make_number();
+    if (std::isalpha((unsigned char)c) || c == '_')
+        return make_identifier_or_keyword();
+    if (c == '"') {
+        int sl = line_, sc = col_;
+        advance();
+        Token t = make_string('"');
+        t.line = sl;
+        t.col = sc;
+        return t;
+    }
+    if (c == '\'') {
+        int sl = line_, sc = col_;
+        advance();
+        Token t = make_char('\'');
+        t.line = sl;
+        t.col = sc;
+        return t;
+    }
+    if (c == '`') {
+        int sl = line_, sc = col_;
+        advance();
+        Token t = make_word_op();
+        t.line = sl;
+        t.col = sc;
+        return t;
+    }
+    if (is_custom_op_char(c)) return make_symbol_run();
+
+    int sl = line_, sc = col_;
+    Token tok;
+    tok.line = sl;
+    tok.col = sc;
+    auto push = [&](TokenType tt, const std::string& s) {
+        tok.type = tt;
+        tok.text = s;
+        return tok;
+    };
+    switch (c) {
+        case '(':
+            advance();
+            return push(TokenType::LParen, "(");
+        case ')':
+            advance();
+            return push(TokenType::RParen, ")");
+        case '[':
+            advance();
+            return push(TokenType::LBrack, "[");
+        case ']':
+            advance();
+            return push(TokenType::RBrack, "]");
+        case '{':
+            advance();
+            return push(TokenType::LBrace, "{");
+        case '}':
+            advance();
+            return push(TokenType::RBrace, "}");
+        case ',':
+            advance();
+            return push(TokenType::Comma, ",");
+        case ';':
+            advance();
+            return push(TokenType::Semicolon, ";");
+        case ':':
+            advance();
+            return push(TokenType::Colon, ":");
+        case '.':
+            advance();
+            return push(TokenType::Dot, ".");
+        default: {
+            std::ostringstream oss;
+            oss << "Unexpected character: '" << c << "' (ASCII "
+                << (int)(unsigned char)c << ")";
+            error(oss.str());
+            advance();
+            Token err;
+            err.type = TokenType::Error;
+            err.line = sl;
+            err.col = sc;
+            err.text = std::string(1, c);
+            return err;
+        }
+    }
+}
+
+bool Lexer::at_logical_line_start(size_t start_pos) const {
+    for (size_t i = line_start_pos_; i < start_pos; ++i) {
+        char c = src_[i];
+        if (c != ' ' && c != '\t' && c != '\r') return false;
+    }
+    return true;
+}
+
+bool Lexer::active() const {
+    return cond_stack_.empty() ? true : cond_stack_.back().active;
+}
+
+void Lexer::expand_identifier(const Token& tok, std::vector<Token>& out,
+                              std::vector<std::string>& stack, int depth) {
+    auto it = macros_.find(tok.text);
+    if (it == macros_.end()) {
+        out.push_back(tok);
+        return;
+    }
+    if (depth >= 64) {
+        std::ostringstream oss;
+        oss << "[Preprocess] " << tok.line << ":" << tok.col
+            << ": error: macro expansion exceeded 64 steps (cycle involving '"
+            << tok.text << "'?)";
+        errors_.push_back(oss.str());
+        out.push_back(tok);
+        return;
+    }
+    if (std::find(stack.begin(), stack.end(), tok.text) != stack.end()) {
+        std::ostringstream oss;
+        oss << "[Preprocess] " << tok.line << ":" << tok.col
+            << ": error: macro expansion exceeded 64 steps (cycle involving '"
+            << tok.text << "'?)";
+        errors_.push_back(oss.str());
+        out.push_back(tok);
+        return;
+    }
+    stack.push_back(tok.text);
+    Lexer sub(it->second);
+    auto body = sub.tokenize_fragment();
+    for (auto& bt : body) {
+        Token t = bt;
+        t.line = tok.line;
+        t.col = tok.col;
+        if (t.type == TokenType::Identifier && macros_.count(t.text)) {
+            if (t.text == tok.text) {
+                // `$define A A`：替换列表内的同名 token 不再展开。
+                out.push_back(t);
+            } else {
+                expand_identifier(t, out, stack, depth + 1);
+            }
+        } else {
+            out.push_back(t);
+        }
+    }
+    stack.pop_back();
+}
+
+bool Lexer::eval_condition(const std::string& raw, int line, int col) {
+    std::string arg = trim_str(raw);
+    auto fail = [&](const std::string& msg) {
+        std::ostringstream oss;
+        oss << "[Preprocess] " << line << ":" << col << ": error: " << msg;
+        errors_.push_back(oss.str());
+        return false;
+    };
+    if (arg.size() > 9 && arg.compare(0, 8, "defined(") == 0 &&
+        arg.back() == ')') {
+        std::string name = trim_str(arg.substr(8, arg.size() - 9));
+        return macros_.count(name) != 0;
+    }
+    if (arg.size() > 10 && arg.compare(0, 9, "!defined(") == 0 &&
+        arg.back() == ')') {
+        std::string name = trim_str(arg.substr(9, arg.size() - 10));
+        return macros_.count(name) == 0;
+    }
+    size_t eq = arg.find("==");
+    if (eq != std::string::npos) {
+        std::string lhs = trim_str(arg.substr(0, eq));
+        std::string rhs = trim_str(arg.substr(eq + 2));
+        if (lhs.empty() || rhs.empty() || rhs.find_first_of(" \t") != std::string::npos)
+            return fail("invalid condition; '$if NAME == TOKEN' expects one token");
+        auto it = macros_.find(lhs);
+        if (it == macros_.end()) return false;
+        return trim_str(it->second) == rhs;
+    }
+    return fail(
+        "invalid '$if' condition; expected defined(NAME), !defined(NAME) or "
+        "NAME == TOKEN");
+}
+
+void Lexer::handle_directive_line(std::vector<Token>& out) {
+    (void)out;  // 指令行不产生 token
+    int dl = line_, dc = col_;
+    advance();  // '$'
+    std::string name;
+    while (pos_ < src_.size() &&
+           (std::isalnum((unsigned char)peek()) || peek() == '_'))
+        name += advance();
+    // 读取行内参数（保留字符串里的 '#'）
+    std::string rest;
+    bool in_str = false;
+    char quote = 0;
+    while (pos_ < src_.size() && peek() != '\n') {
+        char ch = advance();
+        if (in_str) {
+            rest += ch;
+            if (ch == '\\' && pos_ < src_.size() && peek() != '\n') {
+                rest += advance();
+            } else if (ch == quote) {
+                in_str = false;
+            }
+        } else if (ch == '#') {
+            while (pos_ < src_.size() && peek() != '\n') advance();
+            break;
+        } else {
+            if (ch == '"' || ch == '\'') {
+                in_str = true;
+                quote = ch;
+            }
+            rest += ch;
+        }
+    }
+    std::string arg = trim_str(rest);
+
+    auto pp_error = [&](const std::string& msg) {
+        std::ostringstream oss;
+        oss << "[Preprocess] " << dl << ":" << dc << ": error: " << msg;
+        errors_.push_back(oss.str());
+    };
+
+    if (name == "if") {
+        CondFrame f;
+        f.parent_active = active();
+        f.line = dl;
+        f.col = dc;
+        bool cond = eval_condition(arg, dl, dc);
+        f.active = f.parent_active && cond;
+        f.taken = f.active;
+        cond_stack_.push_back(f);
+        return;
+    }
+    if (name == "elif") {
+        if (cond_stack_.empty()) {
+            pp_error("'$elif' without matching '$if'");
+            return;
+        }
+        CondFrame& f = cond_stack_.back();
+        if (!f.parent_active || f.taken) {
+            f.active = false;
+        } else {
+            bool cond = eval_condition(arg, dl, dc);
+            f.active = cond;
+            if (cond) f.taken = true;
+        }
+        return;
+    }
+    if (name == "else") {
+        if (cond_stack_.empty()) {
+            pp_error("'$else' without matching '$if'");
+            return;
+        }
+        CondFrame& f = cond_stack_.back();
+        f.active = f.parent_active && !f.taken;
+        f.taken = true;
+        return;
+    }
+    if (name == "endif") {
+        if (cond_stack_.empty()) {
+            pp_error("'$endif' without matching '$if'");
+            return;
+        }
+        cond_stack_.pop_back();
+        return;
+    }
+
+    // 其余指令在未激活分支中不生效。
+    if (!active()) return;
+
+    if (name == "define") {
+        size_t k = 0;
+        while (k < arg.size() &&
+               (std::isalnum((unsigned char)arg[k]) || arg[k] == '_'))
+            ++k;
+        std::string mname = arg.substr(0, k);
+        if (mname.empty() ||
+            !(std::isalpha((unsigned char)mname[0]) || mname[0] == '_')) {
+            pp_error("expected a macro name after '$define'");
+            return;
+        }
+        if (k < arg.size() && arg[k] == '(') {
+            pp_error("function-like macros are not supported");
+            return;
+        }
+        if (is_reserved_word(mname)) {
+            pp_error("'" + mname + "' cannot be used as a macro name");
+            return;
+        }
+        std::string body = trim_str(arg.substr(k));
+        if (!body.empty() && body.back() == ';') {
+            body.pop_back();
+            body = trim_str(body);
+        }
+        auto it = macros_.find(mname);
+        if (it != macros_.end() && it->second != body) {
+            auto pit = macro_pos_.find(mname);
+            std::ostringstream oss;
+            oss << "[Preprocess] " << dl << ":" << dc << ": error: macro '"
+                << mname
+                << "' redefined with a different body (first defined at "
+                << (pit != macro_pos_.end() ? pit->second.first : 0) << ":"
+                << (pit != macro_pos_.end() ? pit->second.second : 0) << ")";
+            errors_.push_back(oss.str());
+            return;
+        }
+        macros_[mname] = body;
+        if (macro_pos_.find(mname) == macro_pos_.end())
+            macro_pos_[mname] = {dl, dc};
+        return;
+    }
+    if (name == "undef") {
+        std::string mname = trim_str(arg);
+        if (mname.empty() || !macros_.count(mname)) {
+            pp_error("'$undef " + mname + "': macro is not defined");
+            return;
+        }
+        macros_.erase(mname);
+        macro_pos_.erase(mname);
+        return;
+    }
+    if (name == "error" || name == "warning") {
+        Lexer sub(arg);
+        auto ts = sub.tokenize_fragment();
+        if (ts.size() != 1 || ts[0].type != TokenType::StringLit) {
+            pp_error("'$" + name + "' expects a string literal message");
+            return;
+        }
+        const std::string& msg = ts[0].str_val;
+        if (name == "warning") {
+            std::cerr << "[Preprocess] " << dl << ":" << dc
+                      << ": warning: " << msg << "\n";
+        } else {
+            pp_error(msg);
+        }
+        return;
+    }
+    if (name == "use_op") {
+        pp_error("'$use_op' is not supported yet (planned for V1.1)");
+        return;
+    }
+    if (name == "pragma") {
+        pp_error("'$pragma' is not supported yet");
+        return;
+    }
+    pp_error("unknown directive '$" + name +
+             "'; expected "
+             "$define/$undef/$if/$elif/$else/$endif/$error/$warning");
+}
+
+void Lexer::patch_custom_ops(std::vector<Token>& toks) {
+    std::set<std::string> declared;
+    for (const auto& d : scan_operator_decls(toks)) declared.insert(d.spelling);
+
+    std::vector<Token> out;
+    out.reserve(toks.size());
+    for (const auto& t : toks) {
+        if (t.type != TokenType::CustomOp) {
+            out.push_back(t);
+            continue;
+        }
+        if (declared.count(t.text) || t.text == "$" ||
+            is_legacy_custom_run(t.text)) {
+            out.push_back(t);
+            continue;
+        }
+        // 未声明：按内置拼写贪心最长切分（保证 a=-1 / a<<-1 等既有写法不变）。
+        size_t i = 0;
+        while (i < t.text.size()) {
+            bool matched = false;
+            for (size_t len = 3; len >= 1; --len) {
+                if (i + len > t.text.size()) continue;
+                std::string seg = t.text.substr(i, len);
+                TokenType tt;
+                if (map_builtin_symbol(seg, tt)) {
+                    Token nt;
+                    nt.type = tt;
+                    nt.text = seg;
+                    nt.line = t.line;
+                    nt.col = t.col + static_cast<int>(i);
+                    out.push_back(nt);
+                    i += len;
+                    matched = true;
+                    break;
+                }
+                if (len == 1) break;
+            }
+            if (!matched) {
+                Token nt;
+                nt.type = TokenType::CustomOp;
+                nt.text = t.text.substr(i, 1);
+                nt.line = t.line;
+                nt.col = t.col + static_cast<int>(i);
+                out.push_back(nt);
+                ++i;
+            }
+        }
+    }
+    toks.swap(out);
+}
+
+std::vector<Token> Lexer::tokenize_fragment() {
+    std::vector<Token> out;
+    pos_ = 0;
+    line_ = 1;
+    col_ = 1;
+    line_start_pos_ = 0;
+    while (pos_ < src_.size()) {
+        skip_whitespace_and_comments();
+        if (pos_ >= src_.size()) break;
+        out.push_back(scan_one_token());
+    }
+    return out;
 }
 
 std::vector<Token> Lexer::tokenize() {
@@ -549,240 +1089,42 @@ std::vector<Token> Lexer::tokenize() {
     pos_ = 0;
     line_ = 1;
     col_ = 1;
+    line_start_pos_ = 0;
+    errors_.clear();
+    macros_.clear();
+    macro_pos_.clear();
+    cond_stack_.clear();
     while (pos_ < src_.size()) {
         skip_whitespace_and_comments();
         if (pos_ >= src_.size()) break;
-        int start_col = col_, start_line = line_;
         size_t start_pos = pos_;
         char c = peek();
 
-        // 数字
-        if (std::isdigit((unsigned char)c)) {
-            toks.push_back(make_number());
+        // 行首 '$' + 字母 => 编译期指令行（不产生 token）。
+        if (c == '$' && at_logical_line_start(start_pos) &&
+            (std::isalpha((unsigned char)peek(1)) || peek(1) == '_')) {
+            handle_directive_line(toks);
             continue;
         }
 
-        // 标识符 / 关键字
-        if (std::isalpha((unsigned char)c) || c == '_') {
-            toks.push_back(make_identifier_or_keyword());
-            continue;
-        }
-
-        // 字符串
-        if (c == '"') {
-            advance();
-            toks.push_back(make_string('"'));
-            continue;
-        }
-        if (c == '\'') {
-            advance();
-            toks.push_back(make_char('\''));
-            continue;
-        }
-
-        // 标点 & 运算符
-        Token tok;
-        tok.line = start_line;
-        tok.col = start_col;
-        auto push_op = [&](TokenType t, const std::string& s) {
-            tok.type = t;
-            tok.text = s;
+        Token tok = scan_one_token();
+        if (!active()) continue;  // 未激活分支：不产出 token
+        if (tok.type == TokenType::Identifier && macros_.count(tok.text)) {
+            std::vector<std::string> stack;
+            expand_identifier(tok, toks, stack, 0);
+        } else {
             toks.push_back(tok);
-        };
-        // Custom operator symbol: a run of >= 2 identical operator characters
-        // that is not a built-in operator (e.g. "++++", "%%", "$$"), or a lone
-        // '$'.
-        if (is_custom_op_char(c)) {
-            size_t run = 1;
-            while (start_pos + run < src_.size() && src_[start_pos + run] == c)
-                ++run;
-            std::string sym = src_.substr(start_pos, run);
-            if ((run >= 2 && !is_builtin_op_symbol(sym)) || c == '$') {
-                for (size_t i = 0; i < run; ++i) advance();
-                push_op(TokenType::CustomOp, sym);
-                continue;
-            }
-        }
-        switch (c) {
-            case '(':
-                advance();
-                push_op(TokenType::LParen, "(");
-                continue;
-            case ')':
-                advance();
-                push_op(TokenType::RParen, ")");
-                continue;
-            case '[':
-                advance();
-                push_op(TokenType::LBrack, "[");
-                continue;
-            case ']':
-                advance();
-                push_op(TokenType::RBrack, "]");
-                continue;
-            case '{':
-                advance();
-                push_op(TokenType::LBrace, "{");
-                continue;
-            case '}':
-                advance();
-                push_op(TokenType::RBrace, "}");
-                continue;
-            case ',':
-                advance();
-                push_op(TokenType::Comma, ",");
-                continue;
-            case ';':
-                advance();
-                push_op(TokenType::Semicolon, ";");
-                continue;
-            case ':':
-                advance();
-                push_op(TokenType::Colon, ":");
-                continue;
-            case '.':
-                advance();
-                push_op(TokenType::Dot, ".");
-                continue;
-            case '@':
-                advance();
-                push_op(TokenType::At, "@");
-                continue;
-            case '~':
-                advance();
-                push_op(TokenType::Tilde, "~");
-                continue;
-            case '?':
-                advance();
-                push_op(TokenType::Question, "?");
-                continue;
-
-            case '+':
-                advance();
-                if (match('='))
-                    push_op(TokenType::PlusEq, "+=");
-                else
-                    push_op(TokenType::Plus, "+");
-                continue;
-            case '-':
-                advance();
-                if (match('='))
-                    push_op(TokenType::MinusEq, "-=");
-                else
-                    push_op(TokenType::Minus, "-");
-                continue;
-            case '*':
-                advance();
-                if (match('*')) {
-                    if (match('='))
-                        push_op(TokenType::StarStarEq, "**=");
-                    else
-                        push_op(TokenType::StarStar, "**");
-                } else if (match('='))
-                    push_op(TokenType::StarEq, "*=");
-                else
-                    push_op(TokenType::Star, "*");
-                continue;
-            case '/':
-                advance();
-                if (match('/')) {
-                    if (match('='))
-                        push_op(TokenType::SlashSlashEq, "//=");
-                    else
-                        push_op(TokenType::SlashSlash, "//");
-                } else if (match('='))
-                    push_op(TokenType::SlashEq, "/=");
-                else
-                    push_op(TokenType::Slash, "/");
-                continue;
-            case '%':
-                advance();
-                if (match('='))
-                    push_op(TokenType::PercentEq, "%=");
-                else
-                    push_op(TokenType::Percent, "%");
-                continue;
-            case '&':
-                advance();
-                if (match('&'))
-                    push_op(TokenType::AmpAmp, "&&");
-                else if (match('='))
-                    push_op(TokenType::AmpEq, "&=");
-                else
-                    push_op(TokenType::Amp, "&");
-                continue;
-            case '|':
-                advance();
-                if (match('|'))
-                    push_op(TokenType::PipePipe, "||");
-                else if (match('='))
-                    push_op(TokenType::PipeEq, "|=");
-                else
-                    push_op(TokenType::Pipe, "|");
-                continue;
-            case '^':
-                advance();
-                if (match('='))
-                    push_op(TokenType::CaretEq, "^=");
-                else
-                    push_op(TokenType::Caret, "^");
-                continue;
-            case '<':
-                advance();
-                if (match('<')) {
-                    if (match('='))
-                        push_op(TokenType::ShlEq, "<<=");
-                    else
-                        push_op(TokenType::Shl, "<<");
-                } else if (match('='))
-                    push_op(TokenType::LessEq, "<=");
-                else
-                    push_op(TokenType::Less, "<");
-                continue;
-            case '>':
-                advance();
-                if (match('>')) {
-                    if (match('='))
-                        push_op(TokenType::ShrEq, ">>=");
-                    else
-                        push_op(TokenType::Shr, ">>");
-                } else if (match('='))
-                    push_op(TokenType::GreaterEq, ">=");
-                else
-                    push_op(TokenType::Greater, ">");
-                continue;
-            case '=':
-                advance();
-                if (match('='))
-                    push_op(TokenType::EqEq, "==");
-                else if (match('>'))
-                    push_op(TokenType::Arrow, "=>");
-                else
-                    push_op(TokenType::Assign, "=");
-                continue;
-            case '!':
-                advance();
-                if (match('='))
-                    push_op(TokenType::NotEq, "!=");
-                else
-                    push_op(TokenType::Bang, "!");
-                continue;
-            default: {
-                std::ostringstream oss;
-                oss << "Unexpected character: '" << c << "' (ASCII "
-                    << (int)(unsigned char)c << ")";
-                error(oss.str());
-                advance();
-                Token err;
-                err.type = TokenType::Error;
-                err.line = start_line;
-                err.col = start_col;
-                err.text = src_.substr(start_pos, pos_ - start_pos);
-                toks.push_back(err);
-                continue;
-            }
         }
     }
+    if (!cond_stack_.empty()) {
+        const CondFrame& f = cond_stack_.front();
+        std::ostringstream oss;
+        oss << "[Preprocess] " << f.line << ":" << f.col
+            << ": error: unterminated '$if' (opened at " << f.line << ":"
+            << f.col << ")";
+        errors_.push_back(oss.str());
+    }
+    patch_custom_ops(toks);
     Token eof;
     eof.type = TokenType::EndOfFile;
     eof.line = line_;

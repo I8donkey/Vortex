@@ -63,6 +63,8 @@
 #include <string>
 #include <vector>
 
+#include "op_table.h"
+
 namespace vortex {
 namespace cg {
 
@@ -86,14 +88,9 @@ static std::string op_key(const std::string& op, const std::string& lt,
     return key;
 }
 
-// 类型名规范化：把别名映射为解释器使用的基础类型名（class 名原样保留）
+// 类型名规范化：与解释器共用 op_table.h 的同一份规则（决策 D2）。
 static std::string canon_type_name(const std::string& n) {
-    if (n == "float" || n == "double" || n == "f32" || n == "f64")
-        return "float";
-    if (n == "str" || n == "string" || n == "unistr") return "str";
-    if (n == "bool") return "bool";
-    if (n == "int" || n == "long" || n == "uint" || n == "ulong") return "int";
-    return n;
+    return canon_op_type_name(n);
 }
 
 // 运算符助记名：生成唯一函数名，避免符号字符出现在 LLVM 标识符中
@@ -119,7 +116,21 @@ static std::string op_mnemonic(const std::string& op) {
     if (op == "<=") return "le";
     if (op == ">=") return "ge";
     if (op == "!") return "not";
-    return "unk";
+    return "";
+}
+
+// 拼写 -> 稳定的函数名片段：内置拼写保留可读助记名，其余拼写按字节编码，
+// 保证任意符号串/字母拼写都不会退化到同一个名字（修复 D1 的函数名冲突）。
+static std::string op_symbol_code(const std::string& op) {
+    std::string m = op_mnemonic(op);
+    if (!m.empty()) return m;
+    std::string out;
+    char buf[8];
+    for (unsigned char c : op) {
+        std::snprintf(buf, sizeof(buf), "_%02x", (unsigned)c);
+        out += buf;
+    }
+    return out;
 }
 
 // 内建错误类型名（raise Error("...") / catch (Type e)）
@@ -128,6 +139,18 @@ static bool is_builtin_error_type(const std::string& n) {
         "Error",          "TypeError",         "ValueError", "IndexError",
         "KeyError",       "ZeroDivisionError", "NameError",  "RuntimeError",
         "AssertionError", "SintaxError",       "SyntaxError"};
+    for (const char* s : k)
+        if (n == s) return true;
+    return false;
+}
+
+// operator 签名可用的内置类型名（别名已折叠前/后均可）。
+static bool is_builtin_op_type_name(const std::string& n) {
+    static const char* k[] = {
+        "int",   "long",  "short", "uint",  "ulong", "ushort", "float",
+        "double","char",  "unichar","bool", "str",   "unistr", "bin",
+        "list",  "stack", "queue", "set",   "undset","dict",   "pair",
+        "tuple", "object","function","auto","extfloat"};
     for (const char* s : k)
         if (n == s) return true;
     return false;
@@ -9922,8 +9945,17 @@ void Gen::collect_operators() {
     for (auto& st : prog_.stmts) {
         if (st->kind != StmtKind::OperatorDecl) continue;
         auto* od = static_cast<const OperatorDeclStmt*>(st.get());
-        op_overloads_[op_key(od->op, od->left_type, od->right_type,
-                             od->form)] = od;
+        const std::string key =
+            op_key(od->op, od->left_type, od->right_type, od->form);
+        if (op_overloads_.count(key))
+            throw std::runtime_error(
+                "duplicate operator declaration for '" + od->op + "'(" +
+                od->left_type +
+                ((od->form == 'b' || od->form == 'x')
+                     ? std::string(",") + od->right_type
+                     : std::string()) +
+                ")");
+        op_overloads_[key] = od;
     }
 }
 
@@ -10227,13 +10259,15 @@ std::string Gen::type_desc_of_expr(const Expr* e) {
 }
 
 std::string Gen::op_fn_name(const OperatorDeclStmt* od) const {
-    const std::string suffix =
-        (od->form == 'b' || od->form == 'x')
-            ? (od->right_type.empty() ? "object" : od->right_type)
-            : "x";
-    return std::string("op$") + od->form + "$" +
-           (od->left_type.empty() ? "object" : od->left_type) + "$" +
-           op_mnemonic(od->op) + "$" + suffix;
+    const bool binary = (od->form == 'b' || od->form == 'x');
+    const std::string lt =
+        canon_type_name(od->left_type.empty() ? "object" : od->left_type);
+    const std::string rt =
+        binary ? canon_type_name(od->right_type.empty() ? "object"
+                                                        : od->right_type)
+               : "x";
+    return std::string("op$") + od->form + "$" + lt + "$" +
+           op_symbol_code(od->op) + "$" + rt;
 }
 
 const OperatorDeclStmt* Gen::find_operator_decl(const std::string& op,
@@ -10265,6 +10299,19 @@ const OperatorDeclStmt* Gen::find_operator_decl(const std::string& op,
 
 void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     const std::string fnname = op_fn_name(od);
+    // 签名中的类型名必须是已声明的类型（修复 D4：拼错类型名不再静默退化为 int）。
+    auto check_type = [&](const std::string& n, const char* role) {
+        if (n.empty()) return;
+        if (is_builtin_op_type_name(n) || classes_.count(n) ||
+            is_builtin_error_type(n))
+            return;
+        throw std::runtime_error("operator '" + od->op + "' " + role +
+                                 " type '" + n + "' is not declared");
+    };
+    check_type(od->left_type, "operand");
+    if (od->form == 'b' || od->form == 'x')
+        check_type(od->right_type, "operand");
+    check_type(od->ret_type, "return");
     if (mod_->getFunction(fnname)) return;
     VType lt = type_from_name(od->left_type);
     const bool binary = (od->form == 'b' || od->form == 'x');
@@ -10345,7 +10392,7 @@ LVal Gen::call_operator_fn(const OperatorDeclStmt* od, const LVal& l,
     if (od->form == 's') {
         if (!l.slot)
             throw std::runtime_error("postfix operator '" + od->op +
-                                     "' requires a mutable variable");
+                                     "' requires a variable operand");
         args.push_back(l.slot);
     } else {
         args.push_back(coerce_arg(l, type_from_name(od->left_type)));

@@ -1,0 +1,34 @@
+# test_directive_if.vt - S6 条件编译
+# 依赖：S5 + S6。未激活分支不产生 token，其中的 $define 也不生效。
+
+$define DEBUG 1
+$define LEVEL 2
+
+$if defined(DEBUG)
+print("debug-on");
+$else
+print("debug-off");
+$endif
+
+$if !defined(RELEASE)
+print("not-release");
+$endif
+
+$if LEVEL == 2
+print("level-two");
+$elif LEVEL == 1
+print("level-one");
+$else
+print("level-other");
+$endif
+
+$if defined(NOT_DEFINED)
+$define HIDDEN 1
+$endif
+$if defined(HIDDEN)
+print("hidden-on");
+$else
+print("hidden-off");
+$endif
+
+print("done");

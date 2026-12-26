@@ -1,0 +1,4 @@
+# macro_redefine - 同名宏用不同内容重定义
+$define N 1
+$define N 2
+print(N);

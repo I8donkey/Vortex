@@ -1,0 +1,3 @@
+# op_bind_none - 非结合运算符不允许链式书写
+int operator(1) bind(5, none) int a `cmp` int b { return a - b; }
+print(1 `cmp` 2 `cmp` 3);

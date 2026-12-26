@@ -1,0 +1,12 @@
+# test_op_prec.vt - S3 解析优先级与结合性（bind）
+# 依赖：S3。bind 数值越小绑定越紧；未写 bind 的自定义二元运算符默认 5（与 + - 同级）。
+
+int operator(1) bind(3, left)  int a **> int b { return a * 1000 + b; }
+int operator(1) bind(7, right) int a ~> int b { return a * 10 + b; }
+int operator(1) int a %% int b { return a * 100 + b; }   # 默认 prec 5
+
+print(2 * 3 **> 4);    # 6008   **> (3) 比 * (4) 紧 -> 2 * 3004
+print(2 **> 3 * 4);    # 8012   (2 **> 3) * 4
+print(1 ~> 2 ~> 3);    # 33     右结合 -> 1 ~> 23
+print(1 + 2 %% 3);     # 303    默认同级左结合 -> (1+2) %% 3
+print(1 ~> 2 + 3);     # 15     ~> (7) 比 + (5) 松 -> 1 ~> 5

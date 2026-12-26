@@ -3,10 +3,13 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ast.h"
 #include "lexer.h"
+#include "op_table.h"
 
 namespace vortex {
 
@@ -19,9 +22,31 @@ class Parser {
     const std::vector<std::string>& errors() const { return errors_; }
 
    private:
+    struct OpDeclState {
+        bool has_bind = false;
+        int prec = kDefaultCustomPrec;
+        OpAssoc assoc = OpAssoc::Left;
+        bool prefix = false;
+        bool infix = false;
+        bool postfix = false;
+        bool index = false;
+        int line = 0;
+        int col = 0;
+    };
+
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::vector<std::string> errors_;
+
+    // 已解析到的 operator 声明（拼写 -> 形态/bind），以及重复签名位置。
+    std::unordered_map<std::string, OpDeclState> op_decls_;
+    std::unordered_map<std::string, std::pair<int, int>> op_sig_pos_;
+    bool allow_unknown_ops_ = false;
+
+    const OpDeclState* find_op_decl(const std::string& spelling) const;
+    void register_operator_decl(const OperatorDeclStmt* stmt,
+                                const Token& spelling_tok);
+    bool token_spelling(const Token& t, std::string& out) const;
 
     const Token& peek(size_t off = 0) const;
     TokenType peek_t(size_t off = 0) const { return peek(off).type; }
@@ -62,23 +87,15 @@ class Parser {
     StmtPtr parse_extdef();
     StmtPtr parse_expr_as_stmt(ExprPtr first_expr = nullptr);
 
-    // ==== 表达式（按优先级） ====
+    // ==== 表达式（优先级爬升） ====
     ExprPtr parse_expr();
     ExprPtr parse_assign();   // =, +=, ... (lowest)
     ExprPtr parse_ternary();  // ?:
-    ExprPtr parse_or();       // ||
-    ExprPtr parse_and();      // &&
-    ExprPtr parse_bitor();    // |
-    ExprPtr parse_bitxor();   // ^
-    ExprPtr parse_bitand();   // &
-    ExprPtr parse_eq();       // == !=
-    ExprPtr parse_rel();      // < > <= >=
-    ExprPtr parse_shift();    // << >>
-    ExprPtr parse_add();      // + -
-    ExprPtr parse_mul();      // * / // %
-    ExprPtr parse_power();    // **
-    ExprPtr parse_unary();    // @ ~ ! - +
-    ExprPtr parse_postfix();  // () [] .
+    ExprPtr parse_binary(int min_prec);  // 内置 + 自定义（bind 驱动）
+    bool bin_op_info(const Token& t, int& prec, OpAssoc& assoc,
+                     std::string& spelling);
+    ExprPtr parse_unary();    // @ ~ ! - + 自定义前缀
+    ExprPtr parse_postfix();  // () [] . 自定义后缀
     ExprPtr parse_primary();
     ExprPtr parse_atom();  // 括号、字面量、标识符、列表、字典初始化
 

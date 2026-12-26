@@ -1,0 +1,2 @@
+# op_word_keyword - 关键字不能作字母拼写
+int operator(1) `for` int a { return a; }

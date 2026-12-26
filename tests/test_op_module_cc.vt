@@ -1,0 +1,8 @@
+# test_op_module_cc.vt - 模块内 operator 在解释器与 vtcc 下都生效（S0）
+from test_op_mod import Pair;
+
+auto p = Pair(3);
+auto q = Pair(4);
+print(p + q == Pair(7));      # true
+print(p == q);                # false
+print((-p) == Pair(-3));      # true

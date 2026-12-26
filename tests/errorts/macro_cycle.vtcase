@@ -1,0 +1,4 @@
+# macro_cycle - A -> B -> A 的宏展开环
+$define A B
+$define B A
+print(A);

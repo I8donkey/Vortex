@@ -20,6 +20,7 @@
 #include "gui_module.h"
 #include "lexer.h"
 #include "log_module.h"
+#include "op_table.h"
 #include "pack.h"
 #include "parser.h"
 #include "suggest.h"
@@ -1818,10 +1819,11 @@ static std::string op_type_name(const ValuePtr& v) {
     return v->type_name();
 }
 
-// Canonical operand type name for overload keys: `double` and `float` values
-// are indistinguishable at runtime, so both spellings share one overload slot.
+// Canonical operand type name for overload keys: integer aliases share the
+// `int` slot and `double`/`float` share the `float` slot (decision D2). The
+// same mapping lives in op_table.h and is used by vtcc as well.
 static std::string canon_op_type(const std::string& t) {
-    return t == "double" ? "float" : t;
+    return canon_op_type_name(t);
 }
 
 // 重载表 key：形如 "op#form#T" / "op#form#T#U"
@@ -1900,7 +1902,16 @@ ControlSignal Interpreter::exec_operator_decl(const OperatorDeclStmt* s) {
     ov.decl = s;
     ov.env = current_env_ref();
     ov.priority = s->priority;
-    op_overloads_[op_key(s->op, s->left_type, s->right_type, s->form)] = ov;
+    const std::string key =
+        op_key(s->op, s->left_type, s->right_type, s->form);
+    if (op_overloads_.count(key))
+        throw RuntimeError("duplicate operator declaration for '" + s->op +
+                           "'(" + s->left_type +
+                           ((s->form == 'b' || s->form == 'x')
+                                ? std::string(",") + s->right_type
+                                : std::string()) +
+                           ")");
+    op_overloads_[key] = ov;
     return {};
 }
 
@@ -2473,6 +2484,9 @@ ValuePtr Interpreter::eval_unary(const UnaryOpExpr* e) {
     auto operand = evaluate(e->operand.get());
     // 用户自定义一元运算符优先（前缀 / 后缀分别查表）
     char form = e->postfix ? 's' : 'p';
+    if (e->postfix && e->operand->kind != ExprKind::Identifier)
+        throw RuntimeError("postfix operator '" + op +
+                           "' requires a variable operand");
     if (auto* od = find_operator(op, op_type_name(operand), "", form)) {
         // Postfix bodies may mutate the operand: pass its storage when it is a
         // variable.

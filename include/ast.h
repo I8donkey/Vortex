@@ -338,6 +338,10 @@ struct OperatorDeclStmt : Stmt {
     //   'x' bracket  `operator(1) float f [int a]`  (op == "[]")
     char form = 'b';
     int priority = 1;                    // smaller binds first (>= 1)
+    // 解析优先级/结合性（bind 子句）；与 priority 是两个不同概念。
+    bool has_bind = false;
+    int bind_prec = 5;                   // 3..14，数字越小绑定越紧
+    char bind_assoc = 'l';               // 'l' left / 'r' right / 'n' none
     std::string left_type, left_name;    // 左（一元时即唯一）操作数
     std::string right_type, right_name;  // 二元时的右操作数
     std::unique_ptr<BlockStmt> body;

@@ -1,0 +1,2 @@
+# op_forbidden_sym - && 的短路语义固定，禁止重载
+int operator(1) int a && int b { return a + b; }

@@ -1,0 +1,4 @@
+# op_error_directive - $error 在编译期终止并原样输出消息
+$if !defined(RELEASE)
+$error "release build requires -DRELEASE"
+$endif

@@ -1,0 +1,3 @@
+# op_dup_alias - int/uint/long 折叠到同一重载槽（决策 D2 + D3）
+int operator(1) int a %% int b { return a + b; }
+int operator(2) uint a %% uint b { return a - b; }

@@ -1,11 +1,24 @@
 #include "parser.h"
 
+#include <cctype>
 #include <sstream>
 #include <stdexcept>
 
+#include "op_scan.h"
+#include "op_table.h"
+
 namespace vortex {
 
-Parser::Parser(std::vector<Token> tokens) : toks_(std::move(tokens)) {}
+Parser::Parser(std::vector<Token> tokens) : toks_(std::move(tokens)) {
+    // 有 import 的文件可能使用模块导出的自定义运算符；解析期无法预读模块，
+    // 因此对未知自定义拼写放宽（按默认优先级 5），由运行/代码生成阶段校验。
+    for (const auto& t : toks_) {
+        if (t.type == TokenType::Kw_import || t.type == TokenType::Kw_from) {
+            allow_unknown_ops_ = true;
+            break;
+        }
+    }
+}
 
 const Token& Parser::peek(size_t off) const {
     size_t i = pos_ + off;
@@ -51,7 +64,7 @@ void Parser::end_stmt() {
     error(oss.str());
 }
 
-// operator 重载允许的运算符 token（禁止 ~ @ = 以及括号/花括号/#）
+// operator 重载允许的内置符号 token（禁止集合见 op_table.h）。
 static bool is_overloadable_op(TokenType t) {
     switch (t) {
         case TokenType::Plus:
@@ -81,9 +94,21 @@ static bool is_overloadable_op(TokenType t) {
     }
 }
 
-static bool is_forbidden_op_token(TokenType t) {
-    return t == TokenType::Tilde || t == TokenType::At ||
-           t == TokenType::Assign;
+bool Parser::token_spelling(const Token& t, std::string& out) const {
+    if (t.type == TokenType::CustomOp || t.type == TokenType::WordOp) {
+        out = t.text;
+        return true;
+    }
+    if (is_overloadable_op(t.type)) {
+        out = token_type_name_str(t.type);
+        return true;
+    }
+    return false;
+}
+
+const Parser::OpDeclState* Parser::find_op_decl(const std::string& s) const {
+    auto it = op_decls_.find(s);
+    return it == op_decls_.end() ? nullptr : &it->second;
 }
 
 // ======= helpers =======
@@ -552,13 +577,144 @@ StmtPtr Parser::parse_class() {
 }
 
 // 顶层 operator 重载声明
-//   前缀：<返回类型> operator(<优先级>) 运算符 类型 形参 { 体 }
-//   二元：<返回类型> operator(<优先级>) 类型 形参 运算符 类型 形参 { 体 }
+//   前缀：<返回类型> operator(<优先级>) [bind(...)] 运算符 类型 形参 { 体 }
+//   二元：<返回类型> operator(<优先级>) [bind(...)] 类型 形参 运算符 类型 形参 { 体 }
 //   后缀：<返回类型> operator(<优先级>) 类型 形参 运算符 { 体 }
 //   方括号：<返回类型> operator(<优先级>) 类型 形参 [ 类型 形参 ] { 体 }
 // `def operator(...)` 表示无显式返回类型；省略 (优先级) 时默认为 1。
 static bool is_op_symbol_token(TokenType t) {
-    return t == TokenType::CustomOp || is_overloadable_op(t);
+    return t == TokenType::CustomOp || t == TokenType::WordOp ||
+           is_overloadable_op(t);
+}
+
+static const char* assoc_name(char a) {
+    if (a == 'r') return "right";
+    if (a == 'n') return "none";
+    return "left";
+}
+
+// 能出现在"拼写位置"的任何 token（含禁止集合），用于给出准确诊断。
+static bool any_spelling_token(const Token& t, std::string& out) {
+    if (t.type == TokenType::CustomOp || t.type == TokenType::WordOp) {
+        out = t.text;
+        return true;
+    }
+    if (is_overloadable_op(t.type)) {
+        out = token_type_name_str(t.type);
+        return true;
+    }
+    switch (t.type) {
+        case TokenType::Assign:
+        case TokenType::PlusEq:
+        case TokenType::MinusEq:
+        case TokenType::StarEq:
+        case TokenType::SlashEq:
+        case TokenType::SlashSlashEq:
+        case TokenType::PercentEq:
+        case TokenType::StarStarEq:
+        case TokenType::AmpEq:
+        case TokenType::PipeEq:
+        case TokenType::CaretEq:
+        case TokenType::ShlEq:
+        case TokenType::ShrEq:
+        case TokenType::Tilde:
+        case TokenType::At:
+        case TokenType::Question:
+        case TokenType::Colon:
+        case TokenType::Arrow:
+        case TokenType::Dot:
+        case TokenType::Kw_and:
+        case TokenType::Kw_or:
+        case TokenType::Kw_not:
+            out = t.text;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static std::string forbidden_why(const std::string& sp) {
+    std::string why;
+    if (is_forbidden_op_spelling(sp, &why)) return why;
+    return {};
+}
+
+void Parser::register_operator_decl(const OperatorDeclStmt* stmt,
+                                    const Token& spelling_tok) {
+    const std::string& sp = stmt->op;
+    const char assoc = stmt->bind_assoc;
+    auto it = op_decls_.find(sp);
+    if (it == op_decls_.end()) {
+        OpDeclState st;
+        st.has_bind = stmt->has_bind;
+        st.prec = stmt->bind_prec;
+        st.assoc = assoc == 'r'   ? OpAssoc::Right
+                   : assoc == 'n' ? OpAssoc::None
+                                  : OpAssoc::Left;
+        st.line = spelling_tok.line;
+        st.col = spelling_tok.col;
+        op_decls_[sp] = st;
+    } else {
+        OpDeclState& st = it->second;
+        const bool conflict =
+            st.has_bind != stmt->has_bind ||
+            (stmt->has_bind && (st.prec != stmt->bind_prec ||
+                                st.assoc != (assoc == 'r'   ? OpAssoc::Right
+                                             : assoc == 'n' ? OpAssoc::None
+                                                            : OpAssoc::Left)));
+        if (conflict) {
+            std::ostringstream oss;
+            oss << "[" << spelling_tok.line << ":" << spelling_tok.col
+                << "] conflicting precedence for '" << sp << "': ";
+            if (stmt->has_bind)
+                oss << "bind(" << stmt->bind_prec << ","
+                    << assoc_name(stmt->bind_assoc) << ") here";
+            else
+                oss << "no bind here";
+            oss << ", ";
+            if (st.has_bind)
+                oss << "bind(" << st.prec << ","
+                    << assoc_name(st.assoc == OpAssoc::Right
+                                      ? 'r'
+                                      : st.assoc == OpAssoc::None ? 'n' : 'l')
+                    << ") at " << st.line << ":" << st.col;
+            else
+                oss << "declared without bind at " << st.line << ":" << st.col;
+            error(oss.str());
+        }
+    }
+    OpDeclState& st = op_decls_[sp];
+    switch (stmt->form) {
+        case 'p':
+            st.prefix = true;
+            break;
+        case 's':
+            st.postfix = true;
+            break;
+        case 'x':
+            st.index = true;
+            break;
+        default:
+            st.infix = true;
+            break;
+    }
+
+    const bool binary = (stmt->form == 'b' || stmt->form == 'x');
+    std::string sig = sp + "#" + stmt->form + "#" +
+                      canon_op_type_name(stmt->left_type);
+    if (binary) sig += "#" + canon_op_type_name(stmt->right_type);
+    auto pit = op_sig_pos_.find(sig);
+    if (pit != op_sig_pos_.end()) {
+        std::ostringstream oss;
+        oss << "[" << spelling_tok.line << ":" << spelling_tok.col
+            << "] duplicate operator declaration for '" << sp << "'("
+            << stmt->left_type;
+        if (binary) oss << "," << stmt->right_type;
+        oss << "); first declared at " << pit->second.first << ":"
+            << pit->second.second;
+        error(oss.str());
+    }
+    op_sig_pos_[sig] = {spelling_tok.line, spelling_tok.col};
 }
 
 StmtPtr Parser::parse_operator_decl() {
@@ -576,22 +732,58 @@ StmtPtr Parser::parse_operator_decl() {
         if (stmt->priority < 1) error("operator priority must be >= 1");
         expect(TokenType::RParen);
     }
+    // bind(p[, assoc])：解析优先级/结合性，必须在拼写之前。
+    if (check(TokenType::Identifier) && peek().text == "bind" &&
+        peek(1).type == TokenType::LParen) {
+        advance();  // bind
+        advance();  // (
+        Token p = expect(TokenType::IntLit, "bind priority");
+        stmt->has_bind = true;
+        stmt->bind_prec = (int)p.int_val;
+        if (match(TokenType::Comma)) {
+            Token a = expect(TokenType::Identifier, "bind associativity");
+            if (a.text == "right")
+                stmt->bind_assoc = 'r';
+            else if (a.text == "none")
+                stmt->bind_assoc = 'n';
+            else if (a.text == "left")
+                stmt->bind_assoc = 'l';
+            else
+                error("bind associativity must be left, right or none");
+        }
+        expect(TokenType::RParen);
+    }
+
+    Token spelling_tok;
+    std::string sp;
     if (is_op_symbol_token(peek_t())) {
         // 前缀一元
-        Token op = advance();
-        stmt->op = op.text;
+        spelling_tok = advance();
+        sp = spelling_tok.text;
+        stmt->op = sp;
         stmt->unary = true;
         stmt->form = 'p';
         stmt->left_type = parse_type_spec()->base_name;
         stmt->left_name = expect(TokenType::Identifier, "operand name").text;
     } else {
-        if (is_forbidden_op_token(peek_t()))
-            error("operator '" + peek().text + "' cannot be overloaded");
+        // 若这里已经是禁止拼写（如 `=` / `~` / `@`），直接给出 E3。
+        std::string pre_sp;
+        if (any_spelling_token(peek(), pre_sp)) {
+            std::string why = forbidden_why(pre_sp);
+            if (!why.empty()) {
+                const Token& at = peek();
+                error("[" + std::to_string(at.line) + ":" +
+                      std::to_string(at.col) + "] operator '" + pre_sp +
+                      "' cannot be overloaded (" + why + ")");
+            }
+        }
         stmt->left_type = parse_type_spec()->base_name;
         stmt->left_name = expect(TokenType::Identifier, "operand name").text;
-        if (match(TokenType::LBrack)) {
+        if (check(TokenType::LBrack)) {
             // 方括号二元形式：f[a]
+            spelling_tok = advance();
             stmt->op = "[]";
+            sp = "[]";
             stmt->form = 'x';
             stmt->right_type = parse_type_spec()->base_name;
             stmt->right_name =
@@ -599,13 +791,21 @@ StmtPtr Parser::parse_operator_decl() {
             expect(TokenType::RBrack);
         } else {
             if (!is_op_symbol_token(peek_t())) {
-                if (is_forbidden_op_token(peek_t()))
-                    error("operator '" + peek().text +
-                          "' cannot be overloaded");
+                std::string bad_sp;
+                if (any_spelling_token(peek(), bad_sp)) {
+                    std::string why = forbidden_why(bad_sp);
+                    if (!why.empty()) {
+                        const Token& at = peek();
+                        error("[" + std::to_string(at.line) + ":" +
+                              std::to_string(at.col) + "] operator '" +
+                              bad_sp + "' cannot be overloaded (" + why + ")");
+                    }
+                }
                 error("expected an operator in operator declaration");
             }
-            Token op = advance();
-            stmt->op = op.text;
+            spelling_tok = advance();
+            sp = spelling_tok.text;
+            stmt->op = sp;
             if (check(TokenType::LBrace)) {
                 // 后缀一元：操作数在后，后面直接是函数体
                 stmt->unary = true;
@@ -619,6 +819,34 @@ StmtPtr Parser::parse_operator_decl() {
             }
         }
     }
+
+    // ---- S4 声明校验 ----
+    const std::string at_pos =
+        "[" + std::to_string(spelling_tok.line) + ":" +
+        std::to_string(spelling_tok.col) + "] ";
+    if (spelling_tok.type == TokenType::WordOp && is_reserved_word(sp))
+        error(at_pos + "`" + sp + "` cannot be used as an operator spelling");
+    if (stmt->form != 'x') {
+        std::string why = forbidden_why(sp);
+        if (!why.empty())
+            error(at_pos + "operator '" + sp + "' cannot be overloaded (" +
+                  why + ")");
+    }
+    if (stmt->has_bind) {
+        if (builtin_op_info(sp))
+            error(at_pos + "built-in operator '" + sp +
+                  "' has fixed precedence; 'bind' is only for custom "
+                  "operators");
+        if (stmt->form == 'p' || stmt->form == 's' || stmt->form == 'x')
+            error(at_pos +
+                  "'bind' is not allowed on prefix/postfix declarations "
+                  "(position already fixes binding)");
+        if (stmt->bind_prec < kMinBindPrec || stmt->bind_prec > kMaxBindPrec)
+            error(at_pos + "bind priority " + std::to_string(stmt->bind_prec) +
+                  " is out of range (3..14)");
+    }
+    register_operator_decl(stmt.get(), spelling_tok);
+
     stmt->body = parse_block();
     return stmt;
 }
@@ -855,7 +1083,7 @@ ExprPtr Parser::parse_assign() {
 }
 
 ExprPtr Parser::parse_ternary() {
-    auto cond = parse_or();
+    auto cond = parse_binary(kMaxBindPrec);
     if (match(TokenType::Question)) {
         auto t = parse_expr();
         expect(TokenType::Colon);
@@ -866,120 +1094,104 @@ ExprPtr Parser::parse_ternary() {
     return cond;
 }
 
-ExprPtr Parser::parse_or() {
-    auto lhs = parse_and();
-    while (match(TokenType::PipePipe)) {
-        auto rhs = parse_and();
-        lhs = std::make_unique<BinaryOpExpr>("||", std::move(lhs),
+bool Parser::bin_op_info(const Token& t, int& prec, OpAssoc& assoc,
+                         std::string& sp) {
+    if (t.type == TokenType::CustomOp || t.type == TokenType::WordOp) {
+        sp = t.text;
+        const OpDeclState* d = find_op_decl(sp);
+        if (d) {
+            if (!d->infix)
+                error("operator '" + sp +
+                      "' is not declared as an infix operator");
+            prec = d->has_bind ? d->prec : kDefaultCustomPrec;
+            assoc = d->assoc;
+            return true;
+        }
+        if (allow_unknown_ops_) {
+            // 可能由 import 的模块导出：按默认优先级 5。
+            prec = kDefaultCustomPrec;
+            assoc = OpAssoc::Left;
+            return true;
+        }
+        if (t.type == TokenType::WordOp)
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] unknown word operator `" + sp +
+                  "` (declare it with 'operator ... `" + sp + "` ...')");
+        else
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] unknown operator '" + sp +
+                  "' (no 'operator' declaration before use)");
+        return false;
+    }
+    const OpInfo* info = builtin_op_info(token_type_name_str(t.type));
+    if (!info || !info->binary) return false;
+    sp = token_type_name_str(t.type);
+    prec = info->prec;
+    assoc = info->assoc;
+    return true;
+}
+
+ExprPtr Parser::parse_binary(int min_prec) {
+    // 刻度：数字越小绑定越紧（与 bind 一致）。min_prec 是"允许进入本层"
+    // 的最大数字，因此遇到比阈值更松（数字更大）的运算就返回。
+    ExprPtr lhs = parse_unary();
+    while (true) {
+        int prec = 0;
+        OpAssoc assoc = OpAssoc::Left;
+        std::string sp;
+        if (!bin_op_info(peek(), prec, assoc, sp)) return lhs;
+        if (prec > min_prec) return lhs;
+        advance();  // operator token
+        const int next_min =
+            (assoc == OpAssoc::Right) ? prec : prec - 1;
+        auto rhs = parse_binary(next_min);
+        lhs = std::make_unique<BinaryOpExpr>(sp, std::move(lhs),
                                              std::move(rhs));
+        if (assoc == OpAssoc::None) {
+            int p2 = 0;
+            OpAssoc a2 = OpAssoc::Left;
+            std::string s2;
+            if (bin_op_info(peek(), p2, a2, s2) && s2 == sp) {
+                const Token& at = peek();
+                error("[" + std::to_string(at.line) + ":" +
+                      std::to_string(at.col) + "] non-associative operator '" +
+                      sp + "' cannot be chained; add explicit parentheses");
+            }
+        }
     }
-    return lhs;
-}
-ExprPtr Parser::parse_and() {
-    auto lhs = parse_bitor();
-    while (match(TokenType::AmpAmp)) {
-        auto rhs = parse_bitor();
-        lhs = std::make_unique<BinaryOpExpr>("&&", std::move(lhs),
-                                             std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_bitor() {
-    auto lhs = parse_bitxor();
-    while (match(TokenType::Pipe)) {
-        auto rhs = parse_bitxor();
-        lhs =
-            std::make_unique<BinaryOpExpr>("|", std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_bitxor() {
-    auto lhs = parse_bitand();
-    while (match(TokenType::Caret)) {
-        auto rhs = parse_bitand();
-        lhs =
-            std::make_unique<BinaryOpExpr>("^", std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_bitand() {
-    auto lhs = parse_eq();
-    while (match(TokenType::Amp)) {
-        auto rhs = parse_eq();
-        lhs =
-            std::make_unique<BinaryOpExpr>("&", std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_eq() {
-    auto lhs = parse_rel();
-    while (check(TokenType::EqEq) || check(TokenType::NotEq)) {
-        std::string op = token_type_name_str(advance().type);
-        auto rhs = parse_rel();
-        lhs =
-            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_rel() {
-    auto lhs = parse_shift();
-    while (check(TokenType::Less) || check(TokenType::Greater) ||
-           check(TokenType::LessEq) || check(TokenType::GreaterEq)) {
-        std::string op = token_type_name_str(advance().type);
-        auto rhs = parse_shift();
-        lhs =
-            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_shift() {
-    auto lhs = parse_add();
-    while (check(TokenType::Shl) || check(TokenType::Shr)) {
-        std::string op = token_type_name_str(advance().type);
-        auto rhs = parse_add();
-        lhs =
-            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_add() {
-    auto lhs = parse_mul();
-    while (check(TokenType::Plus) || check(TokenType::Minus) ||
-           check(TokenType::CustomOp)) {
-        Token t = advance();
-        std::string op = t.text;
-        auto rhs = parse_mul();
-        lhs =
-            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_mul() {
-    auto lhs = parse_power();
-    while (check(TokenType::Star) || check(TokenType::Slash) ||
-           check(TokenType::SlashSlash) || check(TokenType::Percent)) {
-        std::string op = token_type_name_str(advance().type);
-        auto rhs = parse_power();
-        lhs =
-            std::make_unique<BinaryOpExpr>(op, std::move(lhs), std::move(rhs));
-    }
-    return lhs;
-}
-ExprPtr Parser::parse_power() {
-    // 右结合
-    auto base = parse_unary();
-    if (match(TokenType::StarStar)) {
-        auto exp = parse_power();
-        return std::make_unique<BinaryOpExpr>("**", std::move(base),
-                                              std::move(exp));
-    }
-    return base;
 }
 
 ExprPtr Parser::parse_unary() {
+    if (check(TokenType::WordOp)) {
+        Token t = advance();
+        const std::string& sp = t.text;
+        if (is_reserved_word(sp))
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] `" + sp + "` cannot be used as an operator spelling");
+        const OpDeclState* d = find_op_decl(sp);
+        if (d && !d->prefix)
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] operator `" + sp +
+                  "` is not declared as a prefix operator");
+        if (!d && !allow_unknown_ops_)
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] unknown word operator `" + sp +
+                  "` (declare it with 'operator ... `" + sp + "` ...')");
+        auto operand = parse_unary();
+        return std::make_unique<UnaryOpExpr>(sp, std::move(operand));
+    }
     if (check(TokenType::CustomOp)) {
         // User-defined prefix symbol, e.g. `$x`.
         Token t = advance();
+        const OpDeclState* d = find_op_decl(t.text);
+        if (d && !d->prefix)
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] operator '" + t.text +
+                  "' is not declared as a prefix operator");
+        if (!d && !allow_unknown_ops_)
+            error("[" + std::to_string(t.line) + ":" + std::to_string(t.col) +
+                  "] unknown operator '" + t.text +
+                  "' (no 'operator' declaration before use)");
         auto operand = parse_unary();
         return std::make_unique<UnaryOpExpr>(t.text, std::move(operand));
     }
@@ -1139,31 +1351,62 @@ ExprPtr Parser::parse_postfix() {
                                                    std::move(idx));
             continue;
         }
-        // User-defined postfix symbol (`a++++`): only when nothing that can
-        // begin an operand follows, otherwise it is an infix operator handled
-        // below.
-        if (check(TokenType::CustomOp)) {
-            TokenType next = peek(1).type;
-            bool operand_follows =
-                (next == TokenType::IntLit || next == TokenType::FloatLit ||
-                 next == TokenType::ExtFloatLit ||
-                 next == TokenType::StringLit ||
-                 next == TokenType::UniStringLit ||
-                 next == TokenType::CharLit || next == TokenType::UnicharLit ||
-                 next == TokenType::TrueLit || next == TokenType::FalseLit ||
-                 next == TokenType::NoneLit || next == TokenType::Identifier ||
-                 next == TokenType::LParen || next == TokenType::LBrack ||
-                 next == TokenType::Bang || next == TokenType::Tilde ||
-                 next == TokenType::At || next == TokenType::Minus ||
-                 next == TokenType::Plus || next == TokenType::Kw_not ||
-                 next == TokenType::Kw_lambda || next == TokenType::CustomOp ||
-                 is_type_keyword(next));
-            if (!operand_follows) {
-                Token t = advance();
-                auto e = std::make_unique<UnaryOpExpr>(t.text, std::move(base));
-                e->postfix = true;
-                base = std::move(e);
-                continue;
+        // User-defined postfix operator (`a++++`, ``x `incr` ``)：形态由声明表
+        // 决定；同一拼写同时声明前后缀时保留"后面能否开始操作数"的启发式。
+        if (check(TokenType::CustomOp) || check(TokenType::WordOp)) {
+            const Token& t = peek();
+            const std::string& sp = t.text;
+            if (t.type == TokenType::WordOp && is_reserved_word(sp))
+                error("[" + std::to_string(t.line) + ":" +
+                      std::to_string(t.col) + "] `" + sp +
+                      "` cannot be used as an operator spelling");
+            const OpDeclState* d = find_op_decl(sp);
+            if (!d) {
+                if (t.type == TokenType::WordOp && !allow_unknown_ops_)
+                    error("[" + std::to_string(t.line) + ":" +
+                          std::to_string(t.col) + "] unknown word operator `" +
+                          sp + "` (declare it with 'operator ... `" + sp +
+                          "` ...')");
+                // 符号拼写未声明：留给二元解析层给出 E1。
+            } else if (d->postfix) {
+                bool take = !d->infix;
+                if (d->postfix && d->infix) {
+                    TokenType next = peek(1).type;
+                    bool operand_follows =
+                        (next == TokenType::IntLit ||
+                         next == TokenType::FloatLit ||
+                         next == TokenType::ExtFloatLit ||
+                         next == TokenType::StringLit ||
+                         next == TokenType::UniStringLit ||
+                         next == TokenType::CharLit ||
+                         next == TokenType::UnicharLit ||
+                         next == TokenType::TrueLit ||
+                         next == TokenType::FalseLit ||
+                         next == TokenType::NoneLit ||
+                         next == TokenType::Identifier ||
+                         next == TokenType::LParen ||
+                         next == TokenType::LBrack ||
+                         next == TokenType::Bang ||
+                         next == TokenType::Tilde || next == TokenType::At ||
+                         next == TokenType::Minus || next == TokenType::Plus ||
+                         next == TokenType::Kw_not ||
+                         next == TokenType::Kw_lambda ||
+                         next == TokenType::CustomOp ||
+                         next == TokenType::WordOp || is_type_keyword(next));
+                    take = !operand_follows;
+                }
+                if (take) {
+                    if (base->kind == ExprKind::Literal)
+                        error("[" + std::to_string(t.line) + ":" +
+                              std::to_string(t.col) + "] postfix operator '" +
+                              sp + "' requires a variable operand");
+                    advance();
+                    auto e =
+                        std::make_unique<UnaryOpExpr>(sp, std::move(base));
+                    e->postfix = true;
+                    base = std::move(e);
+                    continue;
+                }
             }
         }
         break;

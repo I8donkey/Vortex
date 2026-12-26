@@ -162,6 +162,7 @@ set(VORTEX_SOURCES
     src/lexer.cpp
     src/value.cpp
     src/parser.cpp
+    src/op_scan.cpp
     src/interpreter.cpp
     src/vortex_modules.cpp
     runtime/extdecimal.cpp

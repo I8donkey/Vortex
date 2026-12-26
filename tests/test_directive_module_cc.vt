@@ -1,0 +1,5 @@
+# test_directive_module_cc.vt - 模块与主文件的宏表互相隔离
+$define N 1
+import test_directive_mod;
+print(test_directive_mod.value());   # 7（模块内 $define N 7）
+print(N);                            # 1（主文件自己的宏）

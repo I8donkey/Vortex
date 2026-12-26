@@ -1,0 +1,2 @@
+# op_undeclared_word - 未声明的字母拼写
+print(1 `delta` 2);

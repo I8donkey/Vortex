@@ -1,0 +1,12 @@
+# test_op_mod.vt - 模块内声明的 operator，供 test_op_module_cc 使用
+class Pair {
+    long a;
+    def init(self, a) { self.a = a; }
+    def get(self) { return self.a; }
+}
+
+def make(a) { return Pair(a); }
+
+Pair operator Pair x + Pair y { return Pair(x.a + y.a); }
+Pair operator - Pair x { return Pair(-x.a); }
+bool operator Pair x == Pair y { return x.a == y.a; }

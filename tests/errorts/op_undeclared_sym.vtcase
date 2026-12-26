@@ -1,0 +1,2 @@
+# op_undeclared_sym - 未声明的符号拼写
+print(2 %% 3);
