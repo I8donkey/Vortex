@@ -194,14 +194,13 @@ jobs:
       - name: Install editor deps (Windows)
         if: runner.os == 'Windows' && inputs.create_release
         shell: msys2 {0}
+        # Only Qt6 Widgets is required by the editor. SDL2_image/mixer/ttf no
+        # longer exist in the MSYS2 mingw64 repo (they moved to ucrt64 under
+        # lowercase names), and game2d degrades gracefully without them.
         run: >-
           pacman -S --noconfirm --needed
           mingw-w64-x86_64-qt6-base
           mingw-w64-x86_64-glew
-          mingw-w64-x86_64-SDL2
-          mingw-w64-x86_64-SDL2_image
-          mingw-w64-x86_64-SDL2_mixer
-          mingw-w64-x86_64-SDL2_ttf
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows' && inputs.with_llvm
         shell: msys2 {0}
@@ -591,6 +590,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # binarycreator links against Qt's xcb/xkb runtime libraries. The bare
+      # Ubuntu runner lacks libxkbcommon-x11, so the tool fails to start with
+      # "error while loading shared libraries" unless these are installed.
+      - name: Install QIF runtime libs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libfontconfig1 \
+            libdbus-1-3 libgl1 libglx-mesa0
       - name: Download staged artifacts
         uses: actions/download-artifact@v4
         with:
@@ -612,6 +623,9 @@ jobs:
           find qif -name 'binarycreator*' -type f
       - name: Build installer
         shell: bash
+        env:
+          # No display on CI runners: use Qt's offscreen platform plugin.
+          QT_QPA_PLATFORM: offscreen
         run: |
           python .github/scripts/make_installer.py \
             --staged staged \

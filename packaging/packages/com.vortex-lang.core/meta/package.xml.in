@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Package>
+    <Name>com.vortex-lang.core</Name>
     <DisplayName>Vortex Core</DisplayName>
     <Description>Vortex interpreter, vtcc compiler, vtpm package manager and the Qt editor.</Description>
     <Version>{{VERSION}}</Version>

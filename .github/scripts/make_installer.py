@@ -116,6 +116,26 @@ def render(template_path, output_path, replacements):
         handle.write(text)
 
 
+def check_package_name(package_xml_path, expected):
+    """Fail fast when package.xml's <Name> does not match its directory.
+
+    QIF resolves a component's identifier from the <Name> element and runs
+    ``installer.componentByName('<name>').name`` before loading its script.
+    Without a matching <Name> the lookup returns null and the installer
+    crashes at startup with
+    "TypeError: Cannot read property 'name' of null".
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.parse(package_xml_path).getroot()
+    node = root.find("Name")
+    actual = (node.text or "").strip() if node is not None else ""
+    if actual != expected:
+        raise SystemExit(
+            "error: " + package_xml_path + " <Name> is '" + actual +
+            "', expected '" + expected + "'")
+
+
 def copy_payload(source, destination):
     """Copy a staged directory into a QIF ``data/`` folder (symlinks kept)."""
     if not os.path.isdir(source):
@@ -193,6 +213,8 @@ def main():
         render(os.path.join(TEMPLATE_DIR, "packages", "com.vortex-lang.core",
                             "meta", "package.xml.in"),
                os.path.join(core_meta, "package.xml"), replacements)
+        check_package_name(os.path.join(core_meta, "package.xml"),
+                           "com.vortex-lang.core")
         render(os.path.join(TEMPLATE_DIR, "packages", "com.vortex-lang.core",
                             "meta", "installscript.qs.in"),
                os.path.join(core_meta, "installscript.qs"), replacements)
@@ -206,6 +228,8 @@ def main():
         render(os.path.join(TEMPLATE_DIR, "packages", "com.vortex-lang.vmake",
                             "meta", "package.xml.in"),
                os.path.join(vmake_meta, "package.xml"), replacements)
+        check_package_name(os.path.join(vmake_meta, "package.xml"),
+                           "com.vortex-lang.vmake")
         copy_payload(os.path.join(args.staged, "vmake"),
                      os.path.join(packages_dir, "com.vortex-lang.vmake", "data"))
 
