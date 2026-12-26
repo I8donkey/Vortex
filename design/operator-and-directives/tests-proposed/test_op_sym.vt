@@ -1,0 +1,24 @@
+# test_op_sym.vt - S1 任意符号拼写
+# 依赖：S1（词法最大吞噬 + 声明集修补）。不依赖 S3 的 bind：全部使用默认优先级（与 + - 同级）。
+# 建议：放入 tests/ 并加入 runtest.ps1 白名单（同时得到 .expected 断言与 vtcc 一致性比对）。
+
+int operator(1) int a %% int b { return a * 100 + b; }
+int operator(1) int a <> int b { return a - b; }
+def operator(1) int a ++++ { a += 1; }
+
+print(2 %% 3);          # 203
+print(10 <> 4);         # 6
+
+int x = 1;
+x++++;                  # 既有后缀能力
+print(x);               # 2
+
+print(2 %% 3 <> 1);     # 默认同级左结合：(2 %% 3) <> 1 = 202
+
+int y = 10 - 2 * 3;
+print(y);               # 4   内置优先级未被影响
+
+int z=-1;               # `=-` 未声明 -> `=` `-1`
+print(z);               # -1
+
+print(1 < 2);           # true  `<>` 的声明不影响 < 与 >

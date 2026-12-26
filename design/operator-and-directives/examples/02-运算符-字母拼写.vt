@@ -1,0 +1,31 @@
+# S2 目标语法：字母（词形）运算符
+# ---------------------------------------------------------------------------
+# 拼写用反引号包围：`name`
+#   - 词法层面即可识别，无需"声明先于使用"才能消歧；
+#   - 不占用标识符命名空间，`plus` 仍可作变量/函数名；
+#   - 必须是"非关键字"标识符（`for` / `if` 等会报错）。
+# ---------------------------------------------------------------------------
+
+int operator(1) bind(6, left)  int a `plus`   int b { return a + b * 10; }
+int operator(1) bind(4, left)  int a `scaled` int b { return a * b; }
+int operator(1) bind(3, right) int a `pw`     int b { return a * 10 + b; }
+int operator(1) `neg` int a { return -a; }                 # 前缀
+def operator(1) int a `incr` { a += 2; }                   # 后缀（无返回类型）
+
+int plus = 100;                 # 与 `plus` 运算符共存，互不干扰
+print(plus);                    # 100
+print(1 `plus` 2);              # 21
+print(2 `scaled` 4);            # 8
+print(2 `pw` 3 `pw` 1);         # 51（右结合：2 `pw` 31）
+print(2 `scaled` 3 `pw` 1);     # 62（`pw`(3) 比 `scaled`(4) 更紧）
+
+print(`neg` 7);                 # -7
+int w = 0;
+w `incr`;
+print(w);                       # 2
+
+# 三种位置的整体形态
+#   前缀：`neg` x
+#   中缀：a `plus` b
+#   后缀：x `incr`
+# 方括号形式不参与词形拼写，仍写作 x[i]

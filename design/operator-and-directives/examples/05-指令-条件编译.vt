@@ -1,0 +1,53 @@
+# S6 目标语法：条件编译
+# ---------------------------------------------------------------------------
+# 条件只有三种形态（词法期布尔，不参与表达式求值）：
+#   $if defined(NAME)
+#   $if !defined(NAME)
+#   $if NAME == TOKEN
+# 未激活分支不产生 token；其中的 $define 也不生效；嵌套需闭合。
+# ---------------------------------------------------------------------------
+
+$define DEBUG 1
+$define LEVEL 2
+
+$if defined(DEBUG)
+print("debug-on");
+$else
+print("debug-off");
+$endif
+
+$if !defined(RELEASE)
+print("not-release");
+$endif
+
+$if LEVEL == 2
+print("level-two");
+$elif LEVEL == 1
+print("level-one");
+$else
+print("level-other");
+$endif
+
+# 未激活分支里的宏定义不生效
+$if defined(NOT_DEFINED)
+$define HIDDEN 1
+$endif
+$if defined(HIDDEN)
+print("hidden-on");      # 不会执行
+$else
+print("hidden-off");
+$endif
+
+# 构建期断言
+# $if !defined(RELEASE)
+# $error "release build requires $define RELEASE"
+# $endif
+
+print("done");
+
+# 输出：
+#   debug-on
+#   not-release
+#   level-two
+#   hidden-off
+#   done

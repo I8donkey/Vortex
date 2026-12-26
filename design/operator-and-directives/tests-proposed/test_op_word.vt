@@ -1,0 +1,20 @@
+# test_op_word.vt - S2 字母（词形）拼写
+# 依赖：S2（反引号词法 + WordOp）。全部使用默认优先级，因此不依赖 S3。
+
+int operator(1) int a `plus` int b { return a + b * 10; }
+int operator(1) int a `scaled` int b { return a * b; }
+int operator(1) int a `pw` int b { return a * 10 + b; }
+int operator(1) `neg` int a { return -a; }
+def operator(1) int a `incr` { a += 2; }
+
+int plus = 100;              # 词形运算符不占用标识符空间
+print(plus);                 # 100
+print(1 `plus` 2);           # 21
+print(2 `scaled` 4);         # 8
+print(2 `pw` 3 `pw` 1);      # 231  默认同级左结合：(2 `pw` 3) `pw` 1
+print(2 `scaled` 3 `pw` 1);  # 61   同级左结合：(2 `scaled` 3) `pw` 1
+
+print(`neg` 7);              # -7   前缀
+int w = 0;
+w `incr`;                    # 后缀
+print(w);                    # 2

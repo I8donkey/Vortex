@@ -1,0 +1,3 @@
+# 两侧都必须报同一语义的错误（vtcc 侧前缀可能是 [codegen]）
+duplicate operator declaration
+@L3

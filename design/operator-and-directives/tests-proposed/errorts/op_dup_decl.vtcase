@@ -1,0 +1,5 @@
+# op_dup_decl - 同一 (拼写, form, 左类型, 右类型) 重复声明应报错（决策 D3）
+int operator(1) int a %% int b { return a + b; }
+int operator(2) int a %% int b { return a - b; }
+
+print(1 %% 2);

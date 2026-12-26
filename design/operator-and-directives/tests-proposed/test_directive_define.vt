@@ -1,0 +1,25 @@
+# test_directive_define.vt - S6 $define / $undef
+# 依赖：S5（指令框架）+ S6（宏语义）。
+
+$define N 5
+$define GREETING "hi"
+
+print(N);          # 5
+print(N * 2);      # 10
+print(GREETING);   # hi
+
+# 宏引用宏：展开结果再次扫描
+$define A B
+$define B 42
+print(A);          # 42
+
+# 指令与作用域无关（按文件顺序生效）
+if (true) {
+    $define K 3
+}
+print(K);          # 3
+
+# 取消定义后名字回到普通标识符
+$undef N
+int N = 7;
+print(N);          # 7

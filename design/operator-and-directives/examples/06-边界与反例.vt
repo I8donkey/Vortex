@@ -1,0 +1,67 @@
+# 边界与反例（评审用清单）
+# ---------------------------------------------------------------------------
+# 本文件刻意包含"应报错"的写法：每段都用注释标注期望诊断，便于评审逐条确认。
+# 真正落库的错误用例请放 tests/errorts/*.vtcase（见 tests-proposed/errorts/README.md），
+# 因为这些代码不应被 tests/runtest.ps1 当成正常程序执行。
+# ---------------------------------------------------------------------------
+
+# ---------- A. 拼写与词法 ----------
+
+int z=-1;                 # OK：`=-` 未声明 -> `=` `-1`
+# int operator(1) bind(5) int a =- int b { ... }  声明 `=-` 后：
+#   a=-1 会变成 a =- 1，必须写 a = -1
+
+# 2 <> 4                  # ERR（未声明 <>）：切成 `<` `>` -> 2 < (>4) -> 未知前缀运算符（与今天一致）
+# print(2 %% 3);          # ERR（未声明 %%）：unknown operator '%%'
+
+int operator(1) bind(4, left) int a %% int b { return a * 100 + b; }
+print(2 %% 3);            # OK：203
+
+# print(2 %%% 3);         # ERR：`%%%` 未声明，但它是"同字符重复 ≥2"，保留为单个拼写
+#                         #      -> unknown operator '%%%'（比切成 `%%` `%` 更好定位）
+
+# ---------- B. 字母拼写 ----------
+
+int operator(1) bind(6, left) int a `plus` int b { return a + b * 10; }
+print(1 `plus` 2);        # OK：21
+
+# int operator(1) `for` int a { return a; }      # ERR：`for` 是关键字（E10）
+# print(1 `delta` 2);                            # ERR：未声明（E2）
+# 5 `incr`;                                      # ERR：后缀需左值（E8）
+# print(`plus 3);                                # ERR：反引号未闭合 -> Lexer 错误
+
+# ---------- C. 声明合法性 ----------
+
+# int operator(1) bind(4) int a + int b { ... }   # ERR：内置拼写禁止 bind（E5）
+# int operator(1) bind(4) int a && int b { ... }  # ERR：&& 禁止重载（E3）
+# int operator(1) bind(4) int a = int b { ... }   # ERR：= 禁止重载（E3）
+# def operator(1) int a `incr` bind(4) { ... }    # ERR：后缀禁止 bind（E6）
+# int operator(1) bind(4) int a %% int b {...}
+# int operator(2) bind(6) int a %% int b {...}    # ERR：同拼写 bind 冲突（E4）
+# int operator(1) int a %% int b {...}（同一签名第二份）  # ERR：重复声明（E7）
+
+# ---------- D. 指令 ----------
+
+# $foo bar                # ERR：unknown directive '$foo'（E-D1）
+# $if defined(A)          # ERR：文件结束未闭合（E-D2）
+# $endif                  # ERR：孤立 $endif（E-D3）
+# $define N 1
+# $define N 2             # ERR：不同内容重定义（E-D4）
+# $define N 1
+# $define N 1             # OK：相同内容幂等
+# $define A B
+# $define B A
+# print(A);               # ERR：展开超过 64 步（E-D6）
+
+# ---------- E. 与既有能力的交叉 ----------
+
+# 越界访问：自定义运算符不改变错误类型
+int operator(1) int a %% int b { return a + b; }
+try {
+    print(10 / 0);
+} catch (Error e) {
+    print("div-by-zero-caught");
+}
+
+# 复合赋值暂不触发重载（V1.0 已知边界，S8 才修）
+# 用户类型 p += q 仍走内建路径 -> 报告"类型不支持"
