@@ -183,6 +183,8 @@ jobs:
           # A full `update` costs several minutes; the pinned packages are
           # installed directly instead.
           update: false
+          # python is not part of the MinGW environment by default; the
+          # syntax-check step needs it.
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
@@ -191,6 +193,7 @@ jobs:
             mingw-w64-x86_64-xz
             mingw-w64-x86_64-sqlite3
             mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-python
       - name: Install editor deps (Windows)
         if: runner.os == 'Windows' && inputs.create_release
         shell: msys2 {0}
@@ -226,6 +229,7 @@ jobs:
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
@@ -244,6 +248,7 @@ jobs:
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
@@ -253,6 +258,135 @@ jobs:
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+
+      # ---------------- syntax check (before full build) ----------------
+      # Runs the project's own compiler with -fsyntax-only on every source
+      # listed in compile_commands.json. This catches syntax errors early,
+      # without needing clang-tidy or a full compile. Non-blocking: a missing
+      # Qt toolchain (create_release=false) may cause editor files to fail,
+      # which should warn rather than abort the pipeline.
+      - name: Syntax check (Unix)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json, os, shlex, subprocess, sys
+
+          COMPDB = "build/compile_commands.json"
+          if not os.path.exists(COMPDB):
+              print("::warning::compile_commands.json not found; skipping syntax check")
+              sys.exit(0)
+
+          with open(COMPDB, encoding="utf-8") as f:
+              entries = json.load(f)
+
+          checked = failed = 0
+          for e in entries:
+              src = e.get("file", "")
+              if not src.lower().endswith((".cpp", ".cc", ".cxx", ".c", ".c++")):
+                  continue
+              raw = e.get("command") or " ".join(e.get("arguments", []))
+              try:
+                  args = shlex.split(raw)
+              except ValueError:
+                  continue
+              if not args:
+                  continue
+              # Drop ccache launcher prefix (ccache g++ -> g++)
+              while args and "ccache" in os.path.basename(args[0]):
+                  args = args[1:]
+              # Strip -o <file> / -o<file>
+              out = []
+              i = 0
+              while i < len(args):
+                  if args[i] == "-o":
+                      i += 2
+                      continue
+                  if args[i].startswith("-o") and len(args[i]) > 2:
+                      i += 1
+                      continue
+                  out.append(args[i])
+                  i += 1
+              out.append("-fsyntax-only")
+              checked += 1
+              try:
+                  r = subprocess.run(out, capture_output=True, text=True, timeout=120)
+              except (subprocess.TimeoutExpired, FileNotFoundError) as ex:
+                  failed += 1
+                  print(f"=== {type(ex).__name__}: {src} ===")
+                  continue
+              if r.returncode != 0:
+                  failed += 1
+                  print(f"=== SYNTAX ERROR: {src} ===")
+                  for line in (r.stderr or "").splitlines()[:25]:
+                      print(line)
+
+          print(f"\nSyntax check: {checked} files checked, {failed} failed")
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Syntax check (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: msys2 {0}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          python - <<'PY'
+          import json, os, shlex, subprocess, sys
+
+          COMPDB = "build/compile_commands.json"
+          if not os.path.exists(COMPDB):
+              print("::warning::compile_commands.json not found; skipping syntax check")
+              sys.exit(0)
+
+          with open(COMPDB, encoding="utf-8") as f:
+              entries = json.load(f)
+
+          checked = failed = 0
+          for e in entries:
+              src = e.get("file", "")
+              if not src.lower().endswith((".cpp", ".cc", ".cxx", ".c", ".c++")):
+                  continue
+              raw = e.get("command") or " ".join(e.get("arguments", []))
+              try:
+                  args = shlex.split(raw)
+              except ValueError:
+                  continue
+              if not args:
+                  continue
+              while args and "ccache" in os.path.basename(args[0]):
+                  args = args[1:]
+              out = []
+              i = 0
+              while i < len(args):
+                  if args[i] == "-o":
+                      i += 2
+                      continue
+                  if args[i].startswith("-o") and len(args[i]) > 2:
+                      i += 1
+                      continue
+                  out.append(args[i])
+                  i += 1
+              out.append("-fsyntax-only")
+              checked += 1
+              try:
+                  r = subprocess.run(out, capture_output=True, text=True, timeout=120)
+              except (subprocess.TimeoutExpired, FileNotFoundError) as ex:
+                  failed += 1
+                  print(f"=== {type(ex).__name__}: {src} ===")
+                  continue
+              if r.returncode != 0:
+                  failed += 1
+                  print(f"=== SYNTAX ERROR: {src} ===")
+                  for line in (r.stderr or "").splitlines()[:25]:
+                      print(line)
+
+          print(f"\nSyntax check: {checked} files checked, {failed} failed")
+          sys.exit(1 if failed else 0)
+          PY
+
       - name: Build (Unix)
         if: runner.os != 'Windows'
         shell: bash
