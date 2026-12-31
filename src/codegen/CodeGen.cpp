@@ -4354,41 +4354,6 @@ LVal Gen::gen_call(const CallExpr* c) {
         }
         return {VType::Str, res};
     }
-    // ---- 扩展模块转发：sys.（系统/运行时，纯标量返回） ----
-    if (fname == "sys.version") {
-        llvm::Value* fn = decl_vor("vor_sys_version", VType::Str, {});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
-    }
-    if (fname == "sys.platform") {
-        llvm::Value* p = B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                           "vor_os_platform", VType::Str, {})),
-                                       {});
-        return {VType::Str, p};
-    }
-    if (fname == "sys.time_ms") {
-        llvm::Value* fn = decl_vor("vor_sys_time_ms", VType::Int, {});
-        return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
-    }
-    if (fname == "sys.clock") {
-        llvm::Value* fn = decl_vor("vor_sys_clock", VType::Float, {});
-        return {VType::Float,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
-    }
-    if (fname == "sys.sleep") {
-        llvm::Value* fn = decl_vor("vor_sys_sleep", VType::Int, {VType::Int});
-        return {VType::Int,
-                B->CreateCall(llvm::cast<llvm::Function>(fn),
-                              {to_i64(gen_expr(c->args[0].get()))})};
-    }
-    if (fname == "sys.exit") {
-        llvm::Value* code = c->args.empty()
-                                ? B->getInt64(0)
-                                : to_i64(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_sys_exit", VType::Void, {VType::Int});
-        B->CreateCall(llvm::cast<llvm::Function>(fn), {code});
-        return nothing();
-    }
-
     // ---- 扩展模块转发：str.（字符串工具，纯标量/字符串返回） ----
     {
         auto S1 = [&]() { return val_to_str(gen_expr(c->args[0].get())); };
