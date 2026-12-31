@@ -9,6 +9,7 @@
 #include <string>
 
 #include "interpreter.h"
+#include "stdlib_register.h"
 #include "value.h"
 
 namespace vortex {
@@ -82,66 +83,38 @@ static std::string dt_days_to_iso(long long days) {
 
 void register_datetime_module(
     std::unordered_map<std::string, ValuePtr>& std_modules) {
-    auto mod = Value::make_module();
-    auto& u = *mod->module_rep;
-
-    auto mk_fn = [](const std::string& mname, const std::string& name,
-                    size_t min_a, size_t max_a,
-                    std::function<ValuePtr(const ValueVec&)> fn) {
-        auto fv = std::make_shared<FunctionValue>();
-        fv->name = name;
-        fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](
-                             const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a ||
-                (max_a != (size_t)-1 && args.size() > max_a))
-                throw RuntimeError(mname + "." + name + " expects " +
-                                   std::to_string(min_a) + "~" +
-                                   std::to_string(max_a) + " args, got " +
-                                   std::to_string(args.size()));
-            return fn(args);
-        };
-        auto v = Value::make_none();
-        v->type = ValueType::Function;
-        v->fn_rep = fv;
-        return v;
-    };
-    auto add = [&](const std::string& n, size_t a0, size_t a1,
-                   std::function<ValuePtr(const ValueVec&)> f) {
-        u[n] = mk_fn("datetime", n, a0, a1, std::move(f));
-    };
-
-    add("ymd", 3, 3, [&](const ValueVec& a) {
+    StdModuleBuilder b("datetime", std_modules);
+    b.impl("datetime.ymd", [](const ValueVec& a) {
         int y = (int)std::stoll(a[0]->to_string());
         int mo = (int)std::stoll(a[1]->to_string());
         int d = (int)std::stoll(a[2]->to_string());
         if (mo < 1 || mo > 12) throw RuntimeError("datetime.ymd: bad month");
         return Value::make_str(dt_days_to_iso(dt_ymd_to_days(y, mo, d)));
     });
-    add("to_iso", 1, 1, [&](const ValueVec& a) {
+    b.impl("datetime.to_iso", [](const ValueVec& a) {
         long long days = std::stoll(a[0]->to_string()) / 86400;
         return Value::make_str(dt_days_to_iso(days));
     });
-    add("from_iso", 1, 1, [&](const ValueVec& a) {
+    b.impl("datetime.from_iso", [](const ValueVec& a) {
         int y, m, d;
         if (!dt_parse_ymd(a[0]->to_string(), y, m, d))
             throw RuntimeError("datetime.from_iso: bad ISO date");
         return Value::make_int(dt_ymd_to_days(y, m, d) * 86400);
     });
-    add("today", 0, 0, [&](const ValueVec&) {
+    b.impl("datetime.today", [](const ValueVec&) {
         std::time_t t = std::time(nullptr);
         std::tm g = *std::gmtime(&t);
         return Value::make_str(dt_days_to_iso(days_from_civil(
             g.tm_year + 1900, (unsigned)(g.tm_mon + 1), (unsigned)g.tm_mday)));
     });
-    add("add_days", 2, 2, [&](const ValueVec& a) {
+    b.impl("datetime.add_days", [](const ValueVec& a) {
         int y, m, d;
         if (!dt_parse_ymd(a[0]->to_string(), y, m, d))
             throw RuntimeError("datetime.add_days: bad ISO date");
         long long n = std::stoll(a[1]->to_string());
         return Value::make_str(dt_days_to_iso(dt_ymd_to_days(y, m, d) + n));
     });
-    add("days_between", 2, 2, [&](const ValueVec& a) {
+    b.impl("datetime.days_between", [](const ValueVec& a) {
         int y1, m1, d1, y2, m2, d2;
         if (!dt_parse_ymd(a[0]->to_string(), y1, m1, d1) ||
             !dt_parse_ymd(a[1]->to_string(), y2, m2, d2))
@@ -149,8 +122,7 @@ void register_datetime_module(
         return Value::make_int(dt_ymd_to_days(y2, m2, d2) -
                                dt_ymd_to_days(y1, m1, d1));
     });
-
-    std_modules["datetime"] = mod;
+    b.finish();
 }
 
 }  // namespace vortex

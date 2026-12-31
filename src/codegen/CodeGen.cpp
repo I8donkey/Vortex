@@ -4310,51 +4310,6 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {arg})};
     }
 
-    // ----
-    // 扩展模块转发：datetime.（ymd/to_iso/from_iso/today/add_days/days_between）
-    // ----
-    if (fname == "datetime.ymd") {
-        llvm::Value* y = to_i64(gen_expr(c->args[0].get()));
-        llvm::Value* mo = to_i64(gen_expr(c->args[1].get()));
-        llvm::Value* d = to_i64(gen_expr(c->args[2].get()));
-        llvm::Value* fn = decl_vor("vor_datetime_ymd", VType::Str,
-                                   {VType::Int, VType::Int, VType::Int});
-        return {VType::Str,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {y, mo, d})};
-    }
-    if (fname == "datetime.to_iso") {
-        llvm::Value* e = to_i64(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_datetime_to_iso", VType::Str, {VType::Int});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {e})};
-    }
-    if (fname == "datetime.from_iso") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_datetime_from_iso", VType::Int, {VType::Str});
-        return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "datetime.today") {
-        llvm::Value* fn = decl_vor("vor_datetime_today", VType::Str, {});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {})};
-    }
-    if (fname == "datetime.add_days") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* n = to_i64(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_datetime_add_days", VType::Str,
-                                   {VType::Str, VType::Int});
-        return {VType::Str,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {s, n})};
-    }
-    if (fname == "datetime.days_between") {
-        llvm::Value* a = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* b = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_datetime_days_between", VType::Int,
-                                   {VType::Str, VType::Str});
-        return {VType::Int,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {a, b})};
-    }
-
     // 把任意 LVal 字符串化为 VStr*
     auto toStre = [&](LVal v) -> llvm::Value* {
         if (v.type == VType::Str) return v.val;

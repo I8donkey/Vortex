@@ -1,2 +1,28 @@
-// datetime 模块声明行（阶段 3.0 占位；迁移行默认 CgMode::Custom）
-inline constexpr std::array<FnDecl, 0> kDatetimeDecls{};
+// datetime 模块声明行（阶段 3.5，全部 Generic）
+// 整型参数 ToInt（对应旧分支 to_i64），字符串参数 ToStr（对应 val_to_str）。
+inline constexpr std::array<FnDecl, 6> kDatetimeDecls = {{
+    {"datetime", "ymd", "datetime.ymd", "vor_datetime_ymd",
+     Ty::Str, Ty::Str, RetConv::Direct, 3, 3, 3, 3, 3,
+     {{Ty::Int, Conv::ToInt}, {Ty::Int, Conv::ToInt}, {Ty::Int, Conv::ToInt}},
+     CgMode::Generic, NoFlags, "datetime.ymd", "由年月日构造 ISO 日期字符串"},
+    {"datetime", "to_iso", "datetime.to_iso", "vor_datetime_to_iso",
+     Ty::Str, Ty::Str, RetConv::Direct, 1, 1, 1, 1, 1,
+     {{Ty::Int, Conv::ToInt}}, CgMode::Generic, NoFlags,
+     "datetime.to_iso", "将秒时间戳转换为 ISO 日期字符串"},
+    {"datetime", "from_iso", "datetime.from_iso", "vor_datetime_from_iso",
+     Ty::Int, Ty::Int, RetConv::Direct, 1, 1, 1, 1, 1,
+     {{Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "datetime.from_iso", "解析 ISO 日期字符串为秒时间戳"},
+    {"datetime", "today", "datetime.today", "vor_datetime_today",
+     Ty::Str, Ty::Str, RetConv::Direct, 0, 0, 0, 0, 0,
+     {}, CgMode::Generic, NoFlags, "datetime.today", "返回当前 UTC 日期字符串"},
+    {"datetime", "add_days", "datetime.add_days", "vor_datetime_add_days",
+     Ty::Str, Ty::Str, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Int, Conv::ToInt}}, CgMode::Generic, NoFlags,
+     "datetime.add_days", "在 ISO 日期上增加指定天数并返回日期字符串"},
+    {"datetime", "days_between", "datetime.days_between",
+     "vor_datetime_days_between", Ty::Int, Ty::Int, RetConv::Direct,
+     2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "datetime.days_between", "计算两个 ISO 日期之间相差的天数"},
+}};
