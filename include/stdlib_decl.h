@@ -186,7 +186,9 @@ inline const FnDecl* find_decl(const char* module, const char* name) {
 }
 
 // 通用发射候选匹配：只匹配 CgMode::Generic 且非 EditorOnly 的行。
-// 先按 cg_min/cg_max 过滤 arity，再按静态实参类型评分（精确 > 可提升 > Any）。
+// 先按 cg_min/cg_max 过滤 arity，再按静态实参类型与 Conv 评分
+// （精确=4 > 提升/可转换=2 > Any=1；Direct 精确/Handle←Str，ToStr/ToInt/ToFloat
+// 按旧转换函数接受的类型放宽，ToCStr 仅接受 Str 指针）。
 // 无候选或最高分不唯一（重载歧义）时返回 false（out=nullptr），由调用方回落旧链。
 inline bool find_generic(const char* module, const char* name, size_t argc,
                          const std::vector<Ty>& arg_tys, const FnDecl*& out) {
@@ -209,16 +211,52 @@ inline bool find_generic(const char* module, const char* name, size_t argc,
         bool ok = true;
         for (size_t i = 0; i < narg; ++i) {
             const Ty abi = (i < nparam) ? d.params[i].abi : Ty::Any;
+            const Conv conv = (i < nparam) ? d.params[i].conv : Conv::Direct;
             const Ty at = arg_tys[i];
-            if (abi == at || (abi == Ty::Handle && at == Ty::Str))
-                score += 4;  // 精确匹配（句柄以 Str 指针槽表示）
-            else if (abi == Ty::Any)
-                score += 1;  // 通配
-            else if (abi == Ty::Float && (at == Ty::Int || at == Ty::UInt))
-                score += 2;  // Int -> Float 提升
-            else {
-                ok = false;
-                break;
+            if (abi == at) {
+                score += 4;  // 精确匹配
+            } else if (abi == Ty::Any) {
+                score += 1;  // 通配（含变参超出 nparams 的实参）
+            } else if (conv == Conv::Direct) {
+                if (abi == Ty::Handle && at == Ty::Str)
+                    score += 4;  // 句柄以 Str 指针槽表示
+                else {
+                    ok = false;
+                    break;
+                }
+            } else if (conv == Conv::ToStr) {
+                // 与 Gen::val_to_str 对齐的标量/Json 类型
+                if (at == Ty::Str || at == Ty::Int || at == Ty::UInt ||
+                    at == Ty::Float || at == Ty::Bool || at == Ty::Json)
+                    score += 2;
+                else {
+                    ok = false;
+                    break;
+                }
+            } else if (conv == Conv::ToInt) {
+                // 与 Gen::to_i64 对齐（Char/Unichar 在 stdlib_vtype_to_ty 已映射为 Int）
+                if (at == Ty::Int || at == Ty::UInt || at == Ty::Bool ||
+                    at == Ty::Float || at == Ty::Optional)
+                    score += 2;
+                else {
+                    ok = false;
+                    break;
+                }
+            } else if (conv == Conv::ToFloat) {
+                // 与 gen_call to_fp（SIToFP / Float 直通）对齐
+                if (at == Ty::Int || at == Ty::UInt)
+                    score += 2;
+                else {
+                    ok = false;
+                    break;
+                }
+            } else {  // Conv::ToCStr：vor_str_cstr(v.val) 要求 VStr* 指针
+                if ((abi == Ty::Str || abi == Ty::Handle) && at == Ty::Str)
+                    score += 4;
+                else {
+                    ok = false;
+                    break;
+                }
             }
         }
         if (!ok) continue;

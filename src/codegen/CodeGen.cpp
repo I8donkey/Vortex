@@ -7510,6 +7510,39 @@ VType Gen::infer_expr_type(const Expr* e) {
             auto rit = fn_ret_map_.find(nm);
             if (rit != fn_ret_map_.end()) return rit->second;
             if (nm == "thread.try_recv") return VType::Optional;
+            // 阶段 3.0b：仅当 module.fn 命中表内 Generic 行时返回该行逻辑返回
+            // 类型（如 Str），使 base64.decode(base64.encode(s)) 嵌套调用静态
+            // 类型正确；Custom/未命中行维持原 VType::Int 默认路径不变。
+            if (c->callee->kind == ExprKind::MemberAccess &&
+                nm.find('.') != std::string::npos) {
+                const size_t dot = nm.find('.');
+                const std::string mod = nm.substr(0, dot);
+                const std::string fnm = nm.substr(dot + 1);
+                stdlib::ModuleDecls md = stdlib::module_decls(mod.c_str());
+                bool any_generic_arity = false;
+                for (size_t i = 0; i < md.count; ++i) {
+                    const stdlib::FnDecl& d = md.rows[i];
+                    if (d.cg_mode == stdlib::CgMode::Generic &&
+                        !(d.flags & stdlib::EditorOnly) && d.name &&
+                        fnm == d.name &&
+                        stdlib::decl_arity_matches(d, c->args.size(), false)) {
+                        any_generic_arity = true;
+                        break;
+                    }
+                }
+                if (any_generic_arity) {
+                    std::vector<stdlib::Ty> arg_tys;
+                    arg_tys.reserve(c->args.size());
+                    for (const auto& a : c->args)
+                        arg_tys.push_back(
+                            stdlib_vtype_to_ty(infer_expr_type(a.get())));
+                    const stdlib::FnDecl* out = nullptr;
+                    if (stdlib::find_generic(mod.c_str(), fnm.c_str(),
+                                            c->args.size(), arg_tys, out) &&
+                        out)
+                        return stdlib_ty_to_vtype(out->ret_ty);
+                }
+            }
             return VType::Int;
         }
         default:
