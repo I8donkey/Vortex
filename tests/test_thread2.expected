@@ -1,0 +1,4 @@
+before run
+after run, before join
+worker ran = 1
+after join, done
