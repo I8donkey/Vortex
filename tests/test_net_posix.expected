@@ -1,0 +1,4 @@
+https:net.http_get: net: https is not supported on POSIX build without TLS backend (libcurl/OpenSSL not enabled); use http:// or enable libcurl
+scheme:net.http_get: net: unsupported scheme: ftp
+empty:net.http_get: net: empty URL
+done

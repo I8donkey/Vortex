@@ -1,0 +1,12 @@
+# test_extdef_posix.vt — 阶段 2：POSIX extdef
+# 解释器走 dlopen/dlsym，vtcc 走 POSIX 链接（版本化共享库按全路径 + rpath）。
+# 依赖的 libextdef_posix.so.1 由 runtest.ps1 用 cc 现场编译；仅 POSIX 平台跑，
+# Windows 平台按平台专属跳过（那边走 test_ffi 的 DLL 路径）。
+extdef cint vx_add42(cint x) from "./libextdef_posix.so.1";
+extdef cstr vx_greet() from "./libextdef_posix.so.1";
+
+print(vx_add42(0));
+print(vx_add42(-42));
+print(vx_greet());
+print(vx_add42(vx_add42(0)));
+print("done");

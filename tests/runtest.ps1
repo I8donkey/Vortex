@@ -19,6 +19,9 @@
 #         cases are compared on the compiler's stderr (ROADMAP 1.3). With
 #         -InterpOnly only the interpreter is checked.
 #     * Else -> GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
+#   Platform-specific tests (test_ffi / test_extdef_posix / test_net_posix) only
+#   run on the platform that can execute them; elsewhere they are reported as
+#   skipped on the console and in the JUnit report.
 #   The full suite runs by default: every discovered .vt is executed, and outside
 #   -InterpOnly correctness tests are compiled with vtcc and vtcc --debug too,
 #   so all three ends are compared (the .expected file stays the interpreter's
@@ -105,11 +108,25 @@ if ($isWin) {
     $depDll = Join-Path $binDir "libzlib.dll"
     if (Test-Path $depDll) { Copy-Item $depDll $testsDir -Force -ErrorAction SilentlyContinue }
 } else {
-    # extdef links Windows DLLs; the interpreter rejects it elsewhere.
-    if ($Skip -notcontains "test_ffi") { $Skip = @($Skip) + "test_ffi" }
     # Binaries extracted from a Windows-made archive lose the exec bit.
     foreach ($p in @($cc, $interp)) {
         if (Test-Path $p) { try { & chmod +x $p 2>$null } catch { } }
+    }
+}
+
+# 平台专属用例（platform-specific skip）：只在能真正运行它的平台执行，
+# 其余平台记为 skipped 并计入 JUnit，而不是"Unix 一律跳过某个用例"。
+#   test_ffi           extdef 加载 Windows DLL（libzlib.dll）    -> 仅 Windows
+#   test_extdef_posix  runner 现场用 cc 编 .so 后三端跑          -> 仅 POSIX
+#   test_net_posix     net POSIX 分支的确定性诊断（https 等）     -> 仅 POSIX（Windows 走 WinHTTP，会真发请求）
+$platformSkip = [ordered]@{
+    "test_ffi"          = (-not $isWin)
+    "test_extdef_posix" = $isWin
+    "test_net_posix"    = $isWin
+}
+foreach ($platName in $platformSkip.Keys) {
+    if ($platformSkip[$platName] -and ($Skip -notcontains $platName)) {
+        $Skip = @($Skip) + $platName
     }
 }
 
@@ -152,6 +169,28 @@ Write-Host "Testing $($tests.Count); skipped $($skipped.Count)."
 if ($Skip.Count -gt 0) { Write-Host ("Explicitly skipped: " + ($Skip -join ", ")) -ForegroundColor DarkGray }
 Write-Host "Timeout per step: $TimeoutSec s"
 Write-Host ("Mode: " + ($(if ($InterpOnly) { "interpreter-only" } else { "golden (interp vs compiler)" })))
+
+# POSIX extdef 用例依赖的共享库：由 runner 现场编译。只用 POSIX 自带的
+# cc（Linux=build-essential 提供，macOS=clang），不依赖 gendef/dlltool 等
+# Windows 工具；Windows 平台该用例已按平台跳过，不会走到这里。
+if (-not $isWin -and ($tests -contains "test_extdef_posix")) {
+    $soSrc = Join-Path $testsDir "extdef_posix.c"
+    # .so.1 命中 vtcc 的"版本化共享库 -> 按全路径链接"分支，Linux/macOS 通用
+    $soOut = Join-Path $testsDir "libextdef_posix.so.1"
+    $ccProg = if ($env:CC) { $env:CC } else { "cc" }
+    $unameS = ""
+    try { $unameS = ((& uname -s) | Out-String).Trim() } catch { }
+    $soFlags = if ($unameS -eq "Darwin") { @("-dynamiclib") } else { @("-shared", "-fPIC") }
+    $soErr = Join-Path $testsDir ".extdef_posix_build.err"
+    & $ccProg @soFlags -o $soOut $soSrc 2> $soErr
+    $soCode = $LASTEXITCODE
+    if ($soCode -ne 0 -or -not (Test-Path $soOut)) {
+        Write-Host "[ERROR] building $soOut with $ccProg failed (exit $soCode)" -ForegroundColor Red
+        if (Test-Path $soErr) { Get-Content $soErr | ForEach-Object { Write-Host "  $_" } }
+        exit 1
+    }
+    Write-Host "Built extdef helper: $soOut ($ccProg $($soFlags -join ' '))" -ForegroundColor DarkGray
+}
 
 $jobs = @()
 foreach ($t in $tests) {

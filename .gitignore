@@ -39,6 +39,11 @@ build_ninja/
 # 测试时按需复制到 tests/ 的依赖 DLL（Lib-O3）
 tests/*.dll
 
+# POSIX extdef 用例现场编译的共享库（runtest.ps1 用 cc 生成）
+tests/*.so
+tests/*.so.*
+tests/.extdef_posix_build.err
+
 # 测试产物（runtest.ps1 / vtcc 生成的临时 exe、LLVM IR、目标文件）
 tests/_cc_*
 tests/_cc_dbg_*

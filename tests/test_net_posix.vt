@@ -1,0 +1,28 @@
+# test_net_posix.vt — 阶段 2：POSIX net 的确定性诊断
+# 全部在发起任何网络 I/O 之前就抛错：无端口、无 DNS、无子进程、无外部服务，
+# 因此在 CI 上完全确定（不引入抖动）。仅 POSIX 平台跑：Windows 走 WinHTTP，
+# https 会真的发起请求，行为不同。
+import net;
+
+# https 无 TLS 后端：必须明确报错而不是静默失败（ROADMAP 阶段 2 验收项）
+try {
+    net.http_get("https://example.com/");
+} catch (e) {
+    print("https:" + e);
+}
+
+# 不支持的 scheme 明确报错
+try {
+    net.http_get("ftp://example.com/");
+} catch (e) {
+    print("scheme:" + e);
+}
+
+# 空 URL 在解析阶段就报错
+try {
+    net.http_get("");
+} catch (e) {
+    print("empty:" + e);
+}
+
+print("done");
