@@ -304,6 +304,8 @@ class Gen {
     // 实例方法调用：静态解析目标 + 直接调用（自动前置 self）
     LVal gen_method_call(const LVal& obj, const std::string& name,
                          const CallExpr* c);
+    // 推导函数/方法返回实例的类名（显式返回类型或 return 构造/转发调用）
+    std::string ret_class_of(const FunctionDefStmt* fd, int depth = 0) const;
     // 实例字段读取
     LVal gen_obj_field_read(const LVal& obj, const std::string& member);
     // 把实参规整为目标形参类型
@@ -2513,7 +2515,10 @@ LVal Gen::gen_call(const CallExpr* c) {
         auto eit = extdefs_.find(cn);
         if (eit != extdefs_.end()) return gen_ext_call(eit->second, c);
     }
-    // 实例方法调用：obj.method(...)（仅当接收者是已声明的实例变量，避免误伤模块调用）
+    // 实例方法调用：obj.method(...)（标识符实例变量或任意表达式接收者；
+    // 非标识符 receiver 先求值一次再按其类分派，避免误伤模块调用）
+    bool recv_evaluated = false;
+    LVal evaluated_recv;
     if (c->callee->kind == ExprKind::MemberAccess) {
         auto* mm = static_cast<const MemberAccessExpr*>(c->callee.get());
         if (mm->object->kind == ExprKind::Identifier) {
@@ -2525,6 +2530,11 @@ LVal Gen::gen_call(const CallExpr* c) {
                 if (recv.type == VType::Object)
                     return gen_method_call(recv, mm->member, c);
             }
+        } else {
+            evaluated_recv = gen_expr(mm->object.get());
+            recv_evaluated = true;
+            if (evaluated_recv.type == VType::Object)
+                return gen_method_call(evaluated_recv, mm->member, c);
         }
     }
     // 成员访问：math.pow 等
@@ -5603,7 +5613,10 @@ LVal Gen::gen_call(const CallExpr* c) {
     // 容器成员方法（P2：list.append）
     if (c->callee->kind == ExprKind::MemberAccess) {
         auto* m = static_cast<const MemberAccessExpr*>(c->callee.get());
-        LVal obj = gen_expr(m->object.get());
+        // 若上方实例方法分派已求值过非标识符 receiver 且不是实例对象，
+        // 直接复用避免二次求值
+        LVal obj =
+            recv_evaluated ? evaluated_recv : gen_expr(m->object.get());
         const bool list_like =
             obj.type == VType::List || obj.type == VType::StrList;
         if (list_like && m->member == "append" &&
@@ -7114,6 +7127,8 @@ LVal Gen::gen_call(const CallExpr* c) {
         auto rit = fn_ret_elem_params_.find(fname);
         if (rit != fn_ret_elem_params_.end())
             result.elem_params = rit->second;
+        if (result.type == VType::Object && dit != fn_defs_.end())
+            result.obj_class = ret_class_of(dit->second);
         return result;
     }
     // 未转发扩展模块调用（如 render3d./game2d. 等 P4
@@ -10000,6 +10015,60 @@ LVal Gen::gen_construct(const std::string& cls, const CallExpr* c) {
     return LVal{VType::Object, obj, nullptr, VType::Void, cls};
 }
 
+std::string Gen::ret_class_of(const FunctionDefStmt* fd, int depth) const {
+    if (!fd || depth > 8) return {};
+    const std::string declared =
+        fd->ret_type_spec ? fd->ret_type_spec->base_name : fd->ret_type;
+    if (!declared.empty() && declared != "auto" && declared != "def" &&
+        classes_.count(declared))
+        return declared;
+    // 未显式标注返回类：从 return 的类构造调用或转发函数调用推导
+    std::string found;
+    std::function<void(const Expr*)> scan_expr = [&](const Expr* e) {
+        if (!e || !found.empty()) return;
+        if (e->kind == ExprKind::Call) {
+            auto* c = static_cast<const CallExpr*>(e);
+            if (c->callee->kind == ExprKind::Identifier) {
+                const std::string& nm =
+                    static_cast<const IdentifierExpr*>(c->callee.get())->name;
+                if (classes_.count(nm)) {
+                    found = nm;
+                    return;
+                }
+                auto it = fn_defs_.find(nm);
+                if (it != fn_defs_.end())
+                    found = ret_class_of(it->second, depth + 1);
+            }
+        } else if (e->kind == ExprKind::TernaryOp) {
+            auto* t = static_cast<const TernaryOpExpr*>(e);
+            scan_expr(t->then_e.get());
+            scan_expr(t->else_e.get());
+        }
+    };
+    std::function<void(const std::vector<StmtPtr>&)> scan_stmts =
+        [&](const std::vector<StmtPtr>& stmts) {
+            for (const auto& s : stmts) {
+                if (!found.empty()) return;
+                if (!s) continue;
+                if (s->kind == StmtKind::Return) {
+                    scan_expr(
+                        static_cast<const ReturnStmt*>(s.get())->value.get());
+                } else if (s->kind == StmtKind::Block) {
+                    scan_stmts(
+                        static_cast<const BlockStmt*>(s.get())->stmts);
+                } else if (s->kind == StmtKind::If) {
+                    auto* is = static_cast<const IfStmt*>(s.get());
+                    if (is->then_body) scan_stmts(is->then_body->stmts);
+                    for (auto& el : is->elif_list)
+                        if (el.body) scan_stmts(el.body->stmts);
+                    if (is->else_body) scan_stmts(is->else_body->stmts);
+                }
+            }
+        };
+    if (fd->body) scan_stmts(fd->body->stmts);
+    return found;
+}
+
 LVal Gen::gen_method_call(const LVal& obj, const std::string& name,
                           const CallExpr* c) {
     auto pv = [this](const ParamDecl& p) -> VType { return param_type(p); };
@@ -10019,7 +10088,9 @@ LVal Gen::gen_method_call(const LVal& obj, const std::string& name,
         args.push_back(coerce_arg(ba.value, pv(p)));
     }
     VType rt = fn_ret_map_.count(mname) ? fn_ret_map_[mname] : VType::Int;
-    return {rt, B->CreateCall(fn, args, "mcall")};
+    LVal out{rt, B->CreateCall(fn, args, "mcall")};
+    if (rt == VType::Object) out.obj_class = ret_class_of(fd);
+    return out;
 }
 
 LVal Gen::gen_obj_field_read(const LVal& obj, const std::string& member) {
