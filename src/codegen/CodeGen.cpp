@@ -3908,52 +3908,6 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {p})};
     }
 
-    // ---- 扩展模块转发：sql.（open / close / execute / table_exists） ----
-    // db 句柄为不透明 void*（VType::Str=ptr 槽）传递。
-    if (fname == "sql.open") {
-        llvm::Value* p = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_sql_open", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {p})};
-    }
-    if (fname == "sql.close") {
-        llvm::Value* h = gen_expr(c->args[0].get()).val;
-        llvm::Value* fn = decl_vor("vor_sql_close", VType::Void, {VType::Str});
-        B->CreateCall(llvm::cast<llvm::Function>(fn), {h});
-        return nothing();
-    }
-    if (fname == "sql.execute") {
-        llvm::Value* h = gen_expr(c->args[0].get()).val;
-        llvm::Value* s = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn =
-            decl_vor("vor_sql_execute", VType::Int, {VType::Str, VType::Str});
-        return {VType::Int,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {h, s})};
-    }
-    if (fname == "sql.table_exists") {
-        llvm::Value* h = gen_expr(c->args[0].get()).val;
-        llvm::Value* n = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_sql_table_exists", VType::Int,
-                                   {VType::Str, VType::Str});
-        return {VType::Bool,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {h, n})};
-    }
-    if (fname == "sql.query_one") {
-        llvm::Value* h = gen_expr(c->args[0].get()).val;
-        llvm::Value* s = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn =
-            decl_vor("vor_sql_query_one", VType::Str, {VType::Str, VType::Str});
-        return {VType::Str,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {h, s})};
-    }
-    if (fname == "sql.query") {
-        llvm::Value* h = gen_expr(c->args[0].get()).val;
-        llvm::Value* s = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_sql_query", VType::StrListList,
-                                   {VType::Str, VType::Str});
-        return {VType::StrListList,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {h, s})};
-    }
-
     // ----
     // 扩展模块转发：os.（getenv/setenv/cwd/pid/platform/home/tempdir/path_join）
     // ----
