@@ -1,11 +1,16 @@
 import thread;
 
+# worker 不向 stdout 打印：跨线程 print 的落点由线程调度决定，会让三方输出偶发不一致。
+# 改为在 atomic 上记一次，主线程在 join 之后断言"确实执行过"，输出顺序与调度无关。
+object ran = thread.atomic(0);
+
 def worker() {
-    print("  worker running");
+    thread.atomic_add(ran, 1);
 }
 
 print("before run");
 object t = thread.run(worker);
 print("after run, before join");
 thread.join(t);
+print("worker ran =", thread.atomic_get(ran));
 print("after join, done");
