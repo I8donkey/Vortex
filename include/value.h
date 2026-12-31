@@ -104,6 +104,11 @@ struct PairRep {
 struct ErrorRep {
     std::string type;
     std::string message;
+    // 抛出时的调用栈与出错位置：typing catch 拿到的错误对象保留原始帧，
+    // `raise err;` 重抛时仍能输出原始栈（解释器内部使用，vtcc 不读这些字段）
+    std::vector<std::string> trace;
+    int line = 0;
+    int col = 0;
 };
 using TupleRep = std::vector<ValuePtr>;
 using ModuleRep =
@@ -281,9 +286,33 @@ class RuntimeError : public std::exception {
     const std::string& message() const { return msg_; }
     const std::string& type() const { return type_; }
 
+    // 错误发生时的调用帧快照（每项形如 "at fn (file:line)"，最内层在前）。
+    // 由最内层的函数调用边界首次填充；异常继续上抛时保持原样，
+    // 因此 catch 之后仍可拿到原始调用栈。
+    bool has_trace() const { return has_trace_; }
+    const std::vector<std::string>& trace() const { return trace_; }
+    void set_trace(std::vector<std::string> t) {
+        trace_ = std::move(t);
+        has_trace_ = true;
+    }
+
+    // 出错位置（行列）。由最内层调用边界随调用栈一起记录，
+    // 使 catch 后重抛仍指向原始出错点而不是 raise 语句。
+    bool has_origin() const { return line_ > 0; }
+    int origin_line() const { return line_; }
+    int origin_col() const { return col_; }
+    void set_origin(int line, int col) {
+        line_ = line;
+        col_ = col;
+    }
+
    private:
     std::string msg_;
     std::string type_;
+    std::vector<std::string> trace_;
+    bool has_trace_ = false;
+    int line_ = 0;
+    int col_ = 0;
 };
 
 }  // namespace vortex

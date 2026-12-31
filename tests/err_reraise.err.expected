@@ -1,0 +1,5 @@
+err_reraise.vt:3:5: error: Cannot convert 'zzz' to int
+  |     int v = int("zzz");
+  |     ^
+  at boom (err_reraise.vt:8)
+  at callboom (err_reraise.vt:12)

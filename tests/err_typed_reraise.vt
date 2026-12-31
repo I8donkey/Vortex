@@ -1,0 +1,16 @@
+# 阶段 1.1 错误用例：类型化 catch 得到的错误对象保留原始帧，raise e; 原样重抛
+def deep() {
+    int z = int("k");
+    return z;
+}
+
+def mid() {
+    return deep();
+}
+
+try {
+    mid();
+} catch (ValueError e) {
+    print("caught-typed");
+    raise e;
+}

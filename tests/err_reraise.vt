@@ -1,0 +1,16 @@
+# 阶段 1.1 错误用例：catch 后重抛（raise;）必须保留原始出错位置与调用栈
+def boom() {
+    int v = int("zzz");
+    return v;
+}
+
+def callboom() {
+    return boom();
+}
+
+try {
+    callboom();
+} catch (e) {
+    print("caught:" + e);
+    raise;
+}

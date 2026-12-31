@@ -329,26 +329,34 @@ static void dump_stmt(const Stmt* s, int i) {
     }
 }
 
+// 前端的词法/语法错误统一走 file:line:col: error: msg + caret（与运行期一致）
+static void report_frontend_errors(const std::vector<Diagnostic>& diags,
+                                   const std::string& name,
+                                   const std::string& src) {
+    auto lines = split_source_lines(src);
+    for (const auto& d : diags)
+        std::cerr << format_diagnostic(name, d.line, d.col, d.message, lines);
+    std::cerr.flush();
+}
+
 static bool run_source(const std::string& src,
                        const std::string& name = "<stdin>") {
     Lexer lex(src);
     auto toks = lex.tokenize();
     if (!lex.errors().empty()) {
-        for (auto& e : lex.errors())
-            std::cerr << name << ": [Lexer] " << e << "\n";
+        report_frontend_errors(lex.diagnostics(), name, src);
         return false;
     }
     Parser parser(toks);
     std::unique_ptr<Program> prog;
     try {
         prog = parser.parse_program();
-    } catch (const std::runtime_error& e) {
-        std::cerr << name << ": [Parse] " << e.what() << "\n";
+    } catch (const std::runtime_error&) {
+        report_frontend_errors(parser.diagnostics(), name, src);
         return false;
     }
     if (!parser.errors().empty()) {
-        for (auto& e : parser.errors())
-            std::cerr << name << ": [Parse] " << e << "\n";
+        report_frontend_errors(parser.diagnostics(), name, src);
         return false;
     }
     Interpreter interp;
@@ -362,28 +370,27 @@ static bool run_source(const std::string& src,
     }
     interp.set_source_for_errors(name, src);
     interp.run(*prog);
-    return true;
+    // 未捕获的运行时错误已在 run() 内输出，交由 main 返回非零退出码
+    return !interp.had_runtime_error();
 }
 
 static bool compile_dump(const std::string& src, const std::string& name) {
     Lexer lex(src);
     auto toks = lex.tokenize();
     if (!lex.errors().empty()) {
-        for (auto& e : lex.errors())
-            std::cerr << name << ": [Lexer] " << e << "\n";
+        report_frontend_errors(lex.diagnostics(), name, src);
         return false;
     }
     Parser parser(toks);
     std::unique_ptr<Program> prog;
     try {
         prog = parser.parse_program();
-    } catch (const std::runtime_error& e) {
-        std::cerr << name << ": [Parse] " << e.what() << "\n";
+    } catch (const std::runtime_error&) {
+        report_frontend_errors(parser.diagnostics(), name, src);
         return false;
     }
     if (!parser.errors().empty()) {
-        for (auto& e : parser.errors())
-            std::cerr << name << ": [Parse] " << e << "\n";
+        report_frontend_errors(parser.diagnostics(), name, src);
         return false;
     }
     // 输出 tokens 摘要 + AST dump

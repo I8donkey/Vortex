@@ -17,11 +17,14 @@ class Parser {
     std::unique_ptr<Program> parse_program();
 
     const std::vector<std::string>& errors() const { return errors_; }
+    // 结构化诊断（统一 file:line:col 格式用）；与 errors() 一一对应
+    const std::vector<Diagnostic>& diagnostics() const { return diags_; }
 
    private:
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::vector<std::string> errors_;
+    std::vector<Diagnostic> diags_;
 
     const Token& peek(size_t off = 0) const;
     TokenType peek_t(size_t off = 0) const { return peek(off).type; }
@@ -32,6 +35,9 @@ class Parser {
     // Statement terminator: an explicit ';' or an implicit end at a line break.
     void end_stmt();
     [[noreturn]] void error(const std::string& msg);
+    // 带位置的错误；errors_ 里仍保留 "[line:col] msg" 旧文本（供 CodeGen/编辑器
+    // 等既有调用方），diags_ 里存结构化版本供统一格式化使用。
+    [[noreturn]] void error_at(int line, int col, const std::string& msg);
 
     // ==== 语句 ====
     StmtPtr parse_stmt();

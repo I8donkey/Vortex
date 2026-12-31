@@ -11,6 +11,13 @@
 #         The interpreter must exit 0 and its stdout must equal the
 #         .expected file content (CRLF-insensitive, trailing-newline-insensitive).
 #         Recommended way to add new test cases: drop a Foo.vt + Foo.expected pair.
+#     * If tests/<name>.err.expected exists -> ERROR test.
+#         The interpreter must exit non-zero (1..127, i.e. not a crash) and its
+#         stderr, with the tests directory stripped and CRLF normalized, must
+#         equal the .err.expected content. Covers the unified diagnostic format
+#         (file:line:col: error: msg + caret + "at fn (file:line)" frames).
+#         Error tests are interpreter-side only until vtcc carries source
+#         coordinates (ROADMAP 1.3).
 #     * Else -> GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
 #   The full suite runs by default (no whitelist gate). -All is kept only for
 #   backwards compatibility with existing command lines.
@@ -53,6 +60,8 @@ if ($Help) {
     Write-Host "Run Vortex tests in parallel.`n"
     Write-Host "  - correctness:  tests/<name>.vt + tests/<name>.expected"
     Write-Host "                  -> assert interp stdout == expected, exit 0."
+    Write-Host "  - error:        tests/<name>.vt + tests/<name>.err.expected"
+    Write-Host "                  -> assert interp exits non-zero and stderr == expected."
     Write-Host "  - golden:       interp, compiler, compiler (--debug) must agree.`n"
     Write-Host "Options:"
     Write-Host "  -j, -MaxConcurrency <num>   Parallel workers (default: 8)"
@@ -306,6 +315,48 @@ foreach ($t in $tests) {
                 }
             }
 
+            # ---------------- ERROR test -------------------
+            # <name>.err.expected: interpreter must fail (exit 1..127) and print
+            # the expected diagnostic on stderr. Paths are normalized relative to
+            # the tests directory so the expectation is machine independent.
+            $errExpPath = Join-Path $workDir "$testName.err.expected"
+            if (Test-Path $errExpPath) {
+                $gi = Run2Job $interpBin "`"$vtPath`"" $workDir $timeoutSec
+                $gCode = $gi[0]; $gOut = $gi[1]; $gErr = $gi[2]
+                if ($gCode -lt 0) {
+                    return [PSCustomObject]@{
+                        TestName = $testName; Status = "timeout"; IsExpected = $true
+                        InterpCode = $gCode; InterpOut = $gOut; InterpErr = $gErr
+                        CcCode = $null; CcOut = $null; CcErr = $null
+                        DbgMismatch = $null; CcCompileLog = $null
+                        InterpCmd = $interpCmd; CcCompileCmd = $null; CcRunCmd = $null
+                        DbgCompileCmd = $null; DbgRunCmd = $null
+                    }
+                }
+                $norm = {
+                    param($s)
+                    $t = ([string]$s).Replace("`r`n", "`n")
+                    $t = $t.Replace($workDir + [System.IO.Path]::DirectorySeparatorChar, "")
+                    $t = $t.Replace($workDir + "/", "")
+                    return $t.TrimEnd("`n")
+                }
+                $expectedErr = & $norm ([System.IO.File]::ReadAllText($errExpPath))
+                $actualErr   = & $norm $gErr
+                # 1..127：非零且不是被信号杀掉的崩溃（崩溃通常 >= 128）
+                $ok = ($gCode -gt 0) -and ($gCode -lt 128) -and ($actualErr -eq $expectedErr)
+                return [PSCustomObject]@{
+                    TestName = $testName
+                    Status   = if ($ok) { "ok" } else { "error_mismatch" }
+                    IsExpected = $true
+                    InterpCode = $gCode
+                    InterpOut  = $gOut
+                    InterpErr  = $gErr
+                    ExpectedContent = $expectedErr
+                    ActualContent   = $actualErr
+                    InterpCmd  = $interpCmd
+                }
+            }
+
             # ---------------- INTERPRETER-ONLY mode (CI on Linux/macOS) ----
             # No compiler backend is available there, so only require a clean exit.
             if ($interpOnly) {
@@ -456,6 +507,7 @@ while ($jobList.Count -gt 0) {
                 "cc_compile_fail"   { "FAIL (compile error)" }
                 "mismatch"          { "FAIL (golden mismatch)" }
                 "expected_mismatch" { "FAIL (output != expected)" }
+                "error_mismatch"    { "FAIL (error diagnostics != expected)" }
                 "interp_fail"       { "FAIL (interpreter error)" }
                 "timeout"           { "FAIL (timeout: run time exceeded)" }
                 "job_error"         { "FAIL (internal job error)" }
@@ -492,6 +544,14 @@ while ($jobList.Count -gt 0) {
                         Write-Host "  --- actual (stdout) ---"
                         Write-Host $res.ActualContent
                         if ($res.InterpErr) { Write-Host "  --- interp stderr ---"; Write-Host $res.InterpErr }
+                    }
+                    "error_mismatch" {
+                        Write-Host ("  Exit code: " + $res.InterpCode + " (expected 1..127)")
+                        Write-Host "  --- expected (tests\$testName.err.expected) ---"
+                        Write-Host $res.ExpectedContent
+                        Write-Host "  --- actual (stderr) ---"
+                        Write-Host $res.ActualContent
+                        if ($res.InterpOut) { Write-Host "  --- stdout ---"; Write-Host $res.InterpOut }
                     }
                     "mismatch" {
                         Write-Host ("  dbgMismatch = " + $res.DbgMismatch)
@@ -558,6 +618,7 @@ if ($JUnit -ne "") {
                 "cc_compile_fail"   { "compile error" }
                 "mismatch"          { "golden mismatch" }
                 "expected_mismatch" { "output != expected" }
+                "error_mismatch"    { "error diagnostics != expected" }
                 "interp_fail"       { "interpreter error" }
                 "timeout"           { "timeout" }
                 default             { "internal job error" }

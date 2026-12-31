@@ -22,17 +22,23 @@ bool Parser::match(TokenType t) {
 Token Parser::expect(TokenType t, const std::string& what) {
     if (check(t)) return advance();
     std::ostringstream oss;
-    oss << "[" << peek().line << ":" << peek().col << "] "
-        << "Expected " << (what.empty() ? token_type_name_str(t) : what)
+    oss << "Expected " << (what.empty() ? token_type_name_str(t) : what)
         << " but got '" << peek().text << "' (" << token_type_name_str(peek_t())
         << ")";
-    error(oss.str());
+    error_at(peek().line, peek().col, oss.str());
     return {};
 }
 
 void Parser::error(const std::string& msg) {
-    errors_.push_back(msg);
-    throw std::runtime_error(msg);
+    error_at(peek().line, peek().col, msg);
+}
+
+void Parser::error_at(int line, int col, const std::string& msg) {
+    std::ostringstream oss;
+    oss << "[" << line << ":" << col << "] " << msg;
+    errors_.push_back(oss.str());
+    diags_.push_back(Diagnostic{line, col, msg});
+    throw std::runtime_error(oss.str());
 }
 
 // Statement terminator: an explicit ';' or an implicit end at a line break.
@@ -46,9 +52,9 @@ void Parser::end_stmt() {
     if (check(TokenType::EndOfFile) || check(TokenType::RBrace)) return;
     if (pos_ > 0 && peek().line > toks_[pos_ - 1].line) return;
     std::ostringstream oss;
-    oss << "[" << peek().line << ":" << peek().col << "] Expected ; but got '"
-        << peek().text << "' (" << token_type_name_str(peek_t()) << ")";
-    error(oss.str());
+    oss << "Expected ; but got '" << peek().text << "' ("
+        << token_type_name_str(peek_t()) << ")";
+    error_at(peek().line, peek().col, oss.str());
 }
 
 // operator 重载允许的运算符 token（禁止 ~ @ = 以及括号/花括号/#）
@@ -1336,9 +1342,8 @@ ExprPtr Parser::parse_atom() {
     }
     // error
     std::ostringstream oss;
-    oss << "[" << peek().line << ":" << peek().col << "] Unexpected token '"
-        << peek().text << "' in expression";
-    error(oss.str());
+    oss << "Unexpected token '" << peek().text << "' in expression";
+    error_at(peek().line, peek().col, oss.str());
     return nullptr;
 }
 

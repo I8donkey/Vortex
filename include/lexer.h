@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "diagnostics.h"
+
 namespace vortex {
 
 enum class TokenType {
@@ -163,6 +165,8 @@ class Lexer {
 
     // 错误信息
     const std::vector<std::string>& errors() const { return errors_; }
+    // 结构化诊断（统一 file:line:col 格式用）；与 errors() 一一对应
+    const std::vector<Diagnostic>& diagnostics() const { return diags_; }
 
    private:
     std::string src_;
@@ -170,6 +174,7 @@ class Lexer {
     int line_ = 1;
     int col_ = 1;
     std::vector<std::string> errors_;
+    std::vector<Diagnostic> diags_;
 
     char peek(size_t off = 0) const;
     char advance();

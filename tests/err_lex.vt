@@ -1,0 +1,4 @@
+# 阶段 1.2 错误用例：词法错误的诊断格式与运行期一致（file:line:col: error: + caret）
+int a = 1;
+int b = \;
+int c = a;

@@ -1,0 +1,3 @@
+# 阶段 1.2 错误用例：语法错误的诊断格式与运行期一致（file:line:col: error: + caret）
+def broken( {
+}

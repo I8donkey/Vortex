@@ -238,6 +238,7 @@ void Lexer::error(const std::string& msg) {
     std::ostringstream oss;
     oss << "[Lexer " << line_ << ":" << col_ << "] " << msg;
     errors_.push_back(oss.str());
+    diags_.push_back(Diagnostic{line_, col_, msg});
 }
 Token Lexer::make(TokenType t, const std::string& text) {
     Token tok;

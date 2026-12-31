@@ -253,15 +253,8 @@ Interpreter::kwarg_stack_ref() {
     return stacks[this];
 }
 
-std::string& Interpreter::cur_exc_type_ref() {
-    static thread_local std::unordered_map<const Interpreter*, std::string>
-        values;
-    return values[this];
-}
-
-std::string& Interpreter::cur_exc_msg_ref() {
-    static thread_local std::unordered_map<const Interpreter*, std::string>
-        values;
+Interpreter::ExcState& Interpreter::cur_exc_ref() {
+    static thread_local std::unordered_map<const Interpreter*, ExcState> values;
     return values[this];
 }
 
@@ -1388,33 +1381,50 @@ void Interpreter::leave_scope() {
 void Interpreter::set_source_for_errors(const std::string& path,
                                         const std::string& src) {
     err_path_ = path;
-    err_lines_.clear();
-    std::string line;
-    for (size_t i = 0; i < src.size(); ++i) {
-        char c = src[i];
-        if (c == '\n') {
-            err_lines_.push_back(line);
-            line.clear();
-        } else
-            line.push_back(c);
-    }
-    err_lines_.push_back(line);  // 最后一行（可能为空）
+    err_lines_ = split_source_lines(src);
 }
 
-std::string Interpreter::format_error(const std::string& msg) const {
-    std::ostringstream oss;
-    if (!err_path_.empty())
-        oss << err_path_ << ":" << cur_line_ << ":" << cur_col_ << ": ";
-    oss << "error: " << msg << "\n";
-    // 源码上下文：caret 指向 cur_line_-1 行的 cur_col_-1（H2 列）；超界则跳过
-    if (cur_line_ >= 1 && size_t(cur_line_ - 1) < err_lines_.size()) {
-        const std::string& src_line = err_lines_[size_t(cur_line_ - 1)];
-        oss << "  | " << src_line << "\n  | ";
-        int caret = std::max(1, cur_col_);
-        for (int i = 1; i < caret; ++i) oss << ' ';
-        oss << "^\n";
+std::string Interpreter::format_error(
+    const std::string& msg, const std::vector<std::string>& trace, int line,
+    int col) const {
+    // 与词法/语法错误共用同一 file:line:col: error: + caret 格式
+    std::string out = format_diagnostic(err_path_, line > 0 ? line : cur_line_,
+                                        line > 0 ? col : cur_col_, msg,
+                                        err_lines_);
+    // 调用栈：由内向外逐帧 "at fn (file:line)"
+    for (const auto& f : trace) out += "  " + f + "\n";
+    return out;
+}
+
+// ---- 调用帧 ----
+std::vector<Interpreter::CallFrame>& Interpreter::frames_ref() {
+    static thread_local std::unordered_map<const Interpreter*,
+                                           std::vector<CallFrame>>
+        frames;
+    return frames[this];
+}
+
+void Interpreter::push_frame(const std::string& fn) {
+    frames_ref().push_back(CallFrame{fn, cur_line_, cur_col_});
+}
+
+void Interpreter::pop_frame() {
+    auto& f = frames_ref();
+    if (!f.empty()) f.pop_back();
+}
+
+std::vector<std::string> Interpreter::snapshot_frames() {
+    std::vector<std::string> out;
+    const auto& frames = frames_ref();
+    out.reserve(frames.size());
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        std::ostringstream oss;
+        oss << "at " << (it->fn.empty() ? "<anonymous>" : it->fn) << " ("
+            << (err_path_.empty() ? "<script>" : err_path_) << ":" << it->line
+            << ")";
+        out.push_back(oss.str());
     }
-    return oss.str();
+    return out;
 }
 
 ValuePtr Interpreter::run(const Program& program) {
@@ -1432,7 +1442,13 @@ ValuePtr Interpreter::run(const Program& program) {
                 return cs.value ? cs.value : Value::make_none();
         }
     } catch (RuntimeError& e) {
-        print_output(format_error(e.what()));
+        // 未捕获的运行时错误：诊断统一走 stderr，并让调用方拿到非零退出码
+        had_runtime_error_ = true;
+        std::string text = format_error(e.what(), e.trace(), e.origin_line(),
+                                        e.origin_col());
+        std::fflush(stdout);  // 让 stderr 诊断排在已产生的 stdout 之后
+        std::fputs(text.c_str(), stderr);
+        std::fflush(stderr);
         return Value::make_none();
     }
     return last;
@@ -2047,6 +2063,32 @@ ValuePtr Interpreter::call_operator(const OpOverload& ov, const ValuePtr& l,
                                     const std::string& lval_name) {
     const OperatorDeclStmt* od = ov.decl;
     if (!od) throw RuntimeError("operator body not available");
+    // 运算符重载体也是一次调用：同样压帧，错误信息里能看到 "at operator+(...)"
+    push_frame("operator" + od->op);
+    try {
+        ValuePtr v = call_operator_body(ov, l, r, lval_env, lval_name);
+        pop_frame();
+        return v;
+    } catch (RuntimeError& e) {
+        if (!e.has_trace()) {
+            e.set_trace(snapshot_frames());
+            e.set_origin(cur_line_, cur_col_);
+        }
+        pop_frame();
+        throw;
+    } catch (...) {
+        pop_frame();
+        throw;
+    }
+}
+
+ValuePtr Interpreter::call_operator_body(const OpOverload& ov,
+                                         const ValuePtr& l,
+                                         const ValuePtr& r,
+                                         Environment* lval_env,
+                                         const std::string& lval_name) {
+    const OperatorDeclStmt* od = ov.decl;
+    if (!od) throw RuntimeError("operator body not available");
     // Run the body in the scope where it was declared (for operators imported
     // from a module this is the module's globals, so class/global names
     // resolve).
@@ -2304,27 +2346,31 @@ ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
         current_env_ref() = &scope;
         if (!s->exception_var.empty()) {
             // 不写类型 -> 消息字符串（保持既有语义）；写了类型 -> 错误对象
-            if (s->exception_type.empty())
+            if (s->exception_type.empty()) {
                 scope.define(s->exception_var, Value::make_str(e.message()),
                              false);
-            else
-                scope.define(s->exception_var,
-                             Value::make_error(e.type(), e.message()), false);
+            } else {
+                // 错误对象保留原始调用栈与出错位置：`raise e;` 可原样重抛
+                auto ev = Value::make_error(e.type(), e.message());
+                ev->error_rep->trace = e.trace();
+                ev->error_rep->line = e.origin_line();
+                ev->error_rep->col = e.origin_col();
+                scope.define(s->exception_var, ev, false);
+            }
         }
-        std::string saved_t = cur_exc_type_ref(), saved_m = cur_exc_msg_ref();
-        cur_exc_type_ref() = e.type();
-        cur_exc_msg_ref() = e.message();
+        ExcState saved = cur_exc_ref();
+        // 被捕获的异常保留原始调用栈与出错位置：`raise;` 重抛时原样输出
+        cur_exc_ref() = ExcState{e.type(), e.message(), e.trace(), e.origin_line(),
+                                 e.origin_col()};
         try {
             cs = execute_block(s->catch_body->stmts);
         } catch (...) {
             current_env_ref() = entry_env;
-            cur_exc_type_ref() = saved_t;
-            cur_exc_msg_ref() = saved_m;
+            cur_exc_ref() = saved;
             throw;
         }
         current_env_ref() = entry_env;
-        cur_exc_type_ref() = saved_t;
-        cur_exc_msg_ref() = saved_m;
+        cur_exc_ref() = saved;
         if (s->finally_body) execute_block(s->finally_body->stmts);
         return cs;
     }
@@ -2333,15 +2379,25 @@ ControlSignal Interpreter::exec_try(const TryCatchStmt* s) {
 // raise [表达式];  无表达式 = 重抛当前异常
 ControlSignal Interpreter::exec_raise(const RaiseStmt* s) {
     if (!s->value) {
-        if (cur_exc_msg_ref().empty() && cur_exc_type_ref().empty())
+        const ExcState& cur = cur_exc_ref();
+        if (cur.msg.empty() && cur.type.empty())
             throw RuntimeError("No active exception to re-raise");
-        throw RuntimeError(cur_exc_msg_ref(),
-                           cur_exc_type_ref().empty() ? "Error" : cur_exc_type_ref());
+        RuntimeError re(cur.msg, cur.type.empty() ? "Error" : cur.type);
+        // 重抛沿用被捕获异常的原始调用栈与出错位置
+        re.set_trace(cur.frames);
+        if (cur.line > 0) re.set_origin(cur.line, cur.col);
+        throw re;
     }
     ValuePtr v = evaluate(s->value.get());
     if (!v) throw RuntimeError("Cannot raise none");
-    if (v->type == ValueType::Error && v->error_rep)
-        throw RuntimeError(v->error_rep->message, v->error_rep->type);
+    if (v->type == ValueType::Error && v->error_rep) {
+        RuntimeError re(v->error_rep->message, v->error_rep->type);
+        // 错误对象来自 catch 时保留原始调用栈与出错位置
+        if (!v->error_rep->trace.empty()) re.set_trace(v->error_rep->trace);
+        if (v->error_rep->line > 0)
+            re.set_origin(v->error_rep->line, v->error_rep->col);
+        throw re;
+    }
     if (v->type == ValueType::Str || v->type == ValueType::UniStr)
         throw RuntimeError(v->str_val, "Error");
     throw RuntimeError(v->to_string(), "Error");
@@ -3791,6 +3847,30 @@ ValuePtr Interpreter::call_builtin(const std::string& name,
 }
 
 ValuePtr Interpreter::call_user_function_with_env(
+    const FunctionDefStmt* def, const ValueVec& args, Environment* parent_env,
+    const std::unordered_map<std::string, ValuePtr>* kwargs) {
+    if (!def) throw RuntimeError("Function body not available");
+    // 调用帧：出错时 format_error 用它打印 "at fn (file:line)" 链
+    push_frame(def->name.empty() ? "<lambda>" : def->name);
+    try {
+        ValuePtr v = call_user_function_impl(def, args, parent_env, kwargs);
+        pop_frame();
+        return v;
+    } catch (RuntimeError& e) {
+        // 最内层调用边界首次快照：原始调用栈 + 出错位置；继续上抛时保持原样
+        if (!e.has_trace()) {
+            e.set_trace(snapshot_frames());
+            e.set_origin(cur_line_, cur_col_);
+        }
+        pop_frame();
+        throw;
+    } catch (...) {
+        pop_frame();
+        throw;
+    }
+}
+
+ValuePtr Interpreter::call_user_function_impl(
     const FunctionDefStmt* def, const ValueVec& args, Environment* parent_env,
     const std::unordered_map<std::string, ValuePtr>* kwargs) {
     if (!def) throw RuntimeError("Function body not available");

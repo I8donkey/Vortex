@@ -104,6 +104,9 @@ class Interpreter {
     // 解析并执行字符串源
     void exec_source(const std::string& src);
 
+    // run() 是否以未捕获的运行时错误结束（诊断已输出；调用方可据此返回非零退出码）
+    bool had_runtime_error() const { return had_runtime_error_; }
+
     // 用户定义函数调用（供扩展模块在子线程/回调中调用用户函数）
     ValuePtr call_user_function(
         const FunctionValue* fn, const ValueVec& args,
@@ -125,9 +128,33 @@ class Interpreter {
     std::string err_path_;            // 源码文件路径（显示用）
     std::vector<std::string>
         err_lines_;  // 源码按行拆分（0 基，行号 = index+1）
-    // 组装 "path:line:col: error: msg\n  | <src line>\n  |
-    // <caret>"；无源码行时退回纯消息
-    std::string format_error(const std::string& msg) const;
+    // 组装 "path:line:col: error: msg\n  | <src line>\n  | <caret>"，
+    // 其后按 trace（"at fn (file:line)" 链）逐行输出；无源码行时退回纯消息。
+    // line<=0 时用当前语句位置（cur_line_/cur_col_）。
+    std::string format_error(const std::string& msg,
+                             const std::vector<std::string>& trace = {},
+                             int line = 0, int col = 0) const;
+
+    // ---- 调用帧（阶段 1.1）----
+    // 每个用户函数调用压入一帧：函数名 + 调用点 line/col。
+    // 与 cur_exc_* 一样按线程隔离，避免主线程与 worker 线程互相干扰。
+    struct CallFrame {
+        std::string fn;
+        int line = 0;
+        int col = 0;
+    };
+    std::vector<CallFrame>& frames_ref();
+    void push_frame(const std::string& fn);
+    void pop_frame();
+    // 当前帧栈快照，最内层在前，每项 "at fn (file:line)"
+    std::vector<std::string> snapshot_frames();
+
+    // call_user_function_with_env 的实际实现（外层包装负责压/弹调用帧并快照）
+    ValuePtr call_user_function_impl(
+        const FunctionDefStmt* def, const ValueVec& args, Environment* parent_env,
+        const std::unordered_map<std::string, ValuePtr>* kwargs);
+    // 顶层 run() 是否因未捕获的运行时错误而终止（供 main 决定退出码）
+    bool had_runtime_error_ = false;
 
     // Named-keyword frames are per-thread because calls on the main thread
     // and worker threads must not pop each other's frames.
@@ -154,8 +181,15 @@ class Interpreter {
     std::shared_ptr<Program> held_prog_;
 
     // 当前正在处理的异常（供 `raise;` 重抛）；每线程独立。
-    std::string& cur_exc_type_ref();
-    std::string& cur_exc_msg_ref();
+    // 除类型/消息外还保留原始调用栈与出错位置，重抛时可原样输出。
+    struct ExcState {
+        std::string type;
+        std::string msg;
+        std::vector<std::string> frames;
+        int line = 0;
+        int col = 0;
+    };
+    ExcState& cur_exc_ref();
 
     // 加载用户源码模块（import 未命中 std_modules_ 时）；失败抛 RuntimeError
     ValuePtr load_user_module(const std::string& module);
@@ -231,6 +265,10 @@ class Interpreter {
     ValuePtr call_operator(const OpOverload& ov, const ValuePtr& l,
                            const ValuePtr& r, Environment* lval_env = nullptr,
                            const std::string& lval_name = "");
+    // call_operator 的实际实现（外层负责压/弹调用帧并快照错误栈）
+    ValuePtr call_operator_body(const OpOverload& ov, const ValuePtr& l,
+                                const ValuePtr& r, Environment* lval_env,
+                                const std::string& lval_name);
     // ---- 外部 C 函数（Lib-O3）----
     // extdef 表：名字 -> 声明（顶层声明；run 前预扫描以支持先调用后声明）
     std::unordered_map<std::string, const ExtDefStmt*> extdefs_;

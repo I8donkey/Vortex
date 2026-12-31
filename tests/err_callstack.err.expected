@@ -1,0 +1,6 @@
+err_callstack.vt:3:5: error: Cannot convert 'bad' to int
+  |     int y = int("bad");
+  |     ^
+  at level3 (err_callstack.vt:8)
+  at level2 (err_callstack.vt:12)
+  at level1 (err_callstack.vt:16)

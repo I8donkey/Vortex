@@ -1,0 +1,3 @@
+err_lex.vt:3:9: error: Unexpected character: '\' (ASCII 92)
+  | int b = \;
+  |         ^

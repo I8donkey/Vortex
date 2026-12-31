@@ -1,0 +1,17 @@
+# 阶段 1.1 / 1.2 错误用例：嵌套 3 层调用出错，诊断需带 file:line:col + caret + 调用栈
+def level3() {
+    int y = int("bad");
+    return y;
+}
+
+def level2() {
+    return level3();
+}
+
+def level1() {
+    return level2();
+}
+
+print("before");
+level1();
+print("unreached");

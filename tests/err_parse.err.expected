@@ -1,0 +1,3 @@
+err_parse.vt:2:13: error: Expected parameter name but got '{' ({)
+  | def broken( {
+  |             ^

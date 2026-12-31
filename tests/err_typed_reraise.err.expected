@@ -1,0 +1,5 @@
+err_typed_reraise.vt:3:5: error: Cannot convert 'k' to int
+  |     int z = int("k");
+  |     ^
+  at deep (err_typed_reraise.vt:8)
+  at mid (err_typed_reraise.vt:12)
