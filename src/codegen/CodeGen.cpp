@@ -4439,16 +4439,6 @@ LVal Gen::gen_call(const CallExpr* c) {
         }
         return {VType::Str, res};
     }
-    // ---- 扩展模块转发：hash.（md5/sha1/sha256），输出小写十六进制 str ----
-    if (fname == "hash.md5" || fname == "hash.sha1" || fname == "hash.sha256") {
-        const char* rf = fname == "hash.md5"    ? "vor_hash_md5"
-                         : fname == "hash.sha1" ? "vor_hash_sha1"
-                                                : "vor_hash_sha256";
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor(rf, VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-
     // ---- 扩展模块转发：sys.（系统/运行时，纯标量返回） ----
     if (fname == "sys.version") {
         llvm::Value* fn = decl_vor("vor_sys_version", VType::Str, {});
