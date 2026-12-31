@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "interpreter.h"
+#include "stdlib_register.h"
 #include "value.h"
 
 namespace vortex {
@@ -231,36 +232,8 @@ static void sha256_final(const uint8_t* msg, size_t len, uint8_t out[32]) {
 
 void register_hash_module(
     std::unordered_map<std::string, ValuePtr>& std_modules) {
-    auto mod = Value::make_module();
-    auto& u = *mod->module_rep;
-
-    auto mk_fn = [](const std::string& mname, const std::string& name,
-                    size_t min_a, size_t max_a,
-                    std::function<ValuePtr(const ValueVec&)> fn) {
-        auto fv = std::make_shared<FunctionValue>();
-        fv->name = name;
-        fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](
-                             const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a ||
-                (max_a != (size_t)-1 && args.size() > max_a))
-                throw RuntimeError(mname + "." + name + " expects " +
-                                   std::to_string(min_a) + "~" +
-                                   std::to_string(max_a) + " args, got " +
-                                   std::to_string(args.size()));
-            return fn(args);
-        };
-        auto v = Value::make_none();
-        v->type = ValueType::Function;
-        v->fn_rep = fv;
-        return v;
-    };
-    auto add = [&](const std::string& n, size_t a0, size_t a1,
-                   std::function<ValuePtr(const ValueVec&)> f) {
-        u[n] = mk_fn("hash", n, a0, a1, std::move(f));
-    };
-
-    add("md5", 1, 1, [&](const ValueVec& a) {
+    StdModuleBuilder b("hash", std_modules);
+    b.impl("hash.md5", [](const ValueVec& a) {
         std::string in = a[0]->to_string();
         uint8_t d[16];
         md5_final((const uint8_t*)in.data(), in.size(), d);
@@ -268,7 +241,7 @@ void register_hash_module(
         hex_out(d, 16, hex);
         return Value::make_str(hex);
     });
-    add("sha1", 1, 1, [&](const ValueVec& a) {
+    b.impl("hash.sha1", [](const ValueVec& a) {
         std::string in = a[0]->to_string();
         uint8_t d[20];
         sha1_final((const uint8_t*)in.data(), in.size(), d);
@@ -276,7 +249,7 @@ void register_hash_module(
         hex_out(d, 20, hex);
         return Value::make_str(hex);
     });
-    add("sha256", 1, 1, [&](const ValueVec& a) {
+    b.impl("hash.sha256", [](const ValueVec& a) {
         std::string in = a[0]->to_string();
         uint8_t d[32];
         sha256_final((const uint8_t*)in.data(), in.size(), d);
@@ -284,8 +257,7 @@ void register_hash_module(
         hex_out(d, 32, hex);
         return Value::make_str(hex);
     });
-
-    std_modules["hash"] = mod;
+    b.finish();
 }
 
 }  // namespace vortex
