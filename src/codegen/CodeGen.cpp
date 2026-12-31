@@ -3948,27 +3948,6 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {zp, nm})};
     }
 
-    // ---- 扩展模块转发：xml.（escape / unescape / parse_text） ----
-    if (fname == "xml.escape") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_xml_escape", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "xml.unescape") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_xml_unescape", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "xml.parse_text") {
-        llvm::Value* x = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* t = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_xml_parse_text", VType::Str,
-                                   {VType::Str, VType::Str});
-        return {VType::Str,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {x, t})};
-    }
-
     // ---- 扩展模块转发：sql.（open / close / execute / table_exists） ----
     // db 句柄为不透明 void*（VType::Str=ptr 槽）传递。
     if (fname == "sql.open") {
