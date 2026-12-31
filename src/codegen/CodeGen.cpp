@@ -4096,51 +4096,10 @@ LVal Gen::gen_call(const CallExpr* c) {
         return B->CreateCall(llvm::cast<llvm::Function>(f), {to_i64(v)});
     };
 
-    // ---- 扩展模块转发：csv.（quote/count_fields/field_at/to_line） ----
+    // ---- 扩展模块转发：csv.to_line（Custom：变参 quote 拼接） ----
     // sep：VStr*（可为空）→ 运行时取首字节，空则默认逗号
     llvm::PointerType* csSepPtr =
         llvm::cast<llvm::PointerType>(llvm_type(VType::Str));
-    auto csSepOrNull = [&](size_t pos) -> llvm::Value* {
-        if (c->args.size() > pos)
-            return val_to_str(gen_expr(c->args[pos].get()));
-        return llvm::ConstantPointerNull::get(csSepPtr);
-    };
-    if (fname == "csv.quote") {
-        llvm::Value* fv = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_csv_quote", VType::Str, {VType::Str, VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                          {fv, csSepOrNull(1)})};
-    }
-    if (fname == "csv.count_fields") {
-        llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_csv_count_fields", VType::Int,
-                                   {VType::Str, VType::Str});
-        return {VType::Int, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                          {ln, csSepOrNull(1)})};
-    }
-    if (fname == "csv.field_at") {
-        llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* idx = to_i64(gen_expr(c->args[1].get()));
-        llvm::Value* fn = decl_vor("vor_csv_field_at", VType::Str,
-                                   {VType::Str, VType::Int, VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                          {ln, idx, csSepOrNull(2)})};
-    }
-    if (fname == "csv.parse_line") {
-        llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_csv_parse_line", VType::Str,
-                                   {VType::Str, VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                          {ln, csSepOrNull(1)})};
-    }
-    if (fname == "csv.row") {
-        llvm::Value* ln = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_csv_parse_row", VType::StrList,
-                                   {VType::Str, VType::Str});
-        return {VType::StrList, B->CreateCall(llvm::cast<llvm::Function>(fn),
-                                              {ln, csSepOrNull(1)})};
-    }
     if (fname == "csv.to_line") {
         // vararg：对每个参数 quote 后以逗号连接，结果字符串
         llvm::Function* qf = llvm::cast<llvm::Function>(

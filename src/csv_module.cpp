@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "interpreter.h"
+#include "stdlib_register.h"
 #include "value.h"
 
 namespace vortex {
@@ -70,37 +71,9 @@ static char sep_at(size_t sep_pos, const ValueVec& a) {
 
 void register_csv_module(
     std::unordered_map<std::string, ValuePtr>& std_modules) {
-    auto mod = Value::make_module();
-    auto& u = *mod->module_rep;
-
-    auto mk_fn = [](const std::string& mname, const std::string& name,
-                    size_t min_a, size_t max_a,
-                    std::function<ValuePtr(const ValueVec&)> fn) {
-        auto fv = std::make_shared<FunctionValue>();
-        fv->name = name;
-        fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](
-                             const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a ||
-                (max_a != (size_t)-1 && args.size() > max_a))
-                throw RuntimeError(mname + "." + name + " expects " +
-                                   std::to_string(min_a) + "~" +
-                                   std::to_string(max_a) + " args, got " +
-                                   std::to_string(args.size()));
-            return fn(args);
-        };
-        auto v = Value::make_none();
-        v->type = ValueType::Function;
-        v->fn_rep = fv;
-        return v;
-    };
-    auto add = [&](const std::string& n, size_t a0, size_t a1,
-                   std::function<ValuePtr(const ValueVec&)> f) {
-        u[n] = mk_fn("csv", n, a0, a1, std::move(f));
-    };
-
+    StdModuleBuilder b("csv", std_modules);
     // to_line：至少 1 个字段，可变参数
-    add("to_line", 1, (size_t)-1, [&](const ValueVec& a) {
+    b.impl("csv.to_line", [](const ValueVec& a) {
         char sep = ',';
         size_t n = a.size();
         // 若最后一个参数是显式分隔符串，则当作 sep 标记——为避免歧义，to_line
@@ -112,22 +85,19 @@ void register_csv_module(
         }
         return Value::make_str(out);
     });
-
-    add("count_fields", 1, 2, [&](const ValueVec& a) {
+    b.impl("csv.count_fields", [](const ValueVec& a) {
         char sep = sep_at(1, a);
         return Value::make_int(
             (long long)csv_split(a[0]->to_string(), sep).size());
     });
-
-    add("row", 1, 2, [&](const ValueVec& a) {
+    b.impl("csv.row", [](const ValueVec& a) {
         char sep = sep_at(1, a);
         auto f = csv_split(a[0]->to_string(), sep);
         auto r = Value::make_list();
         for (auto& s : f) r->list_rep->push_back(Value::make_str(s));
         return r;
     });
-
-    add("field_at", 2, 3, [&](const ValueVec& a) {
+    b.impl("csv.field_at", [](const ValueVec& a) {
         char sep = sep_at(2, a);  // 分隔符在第 3 位；第 2 位是索引
         long long idx = 0;
         try {
@@ -140,14 +110,12 @@ void register_csv_module(
             throw RuntimeError("csv.field_at: index out of range");
         return Value::make_str(f[(size_t)idx]);
     });
-
-    add("quote", 1, 2, [&](const ValueVec& a) {
+    b.impl("csv.quote", [](const ValueVec& a) {
         char sep = sep_at(1, a);
         return Value::make_str(csv_quote(a[0]->to_string(), sep));
     });
-
     // Parse one row and serialize it canonically with the selected separator.
-    add("parse_line", 1, 2, [&](const ValueVec& a) {
+    b.impl("csv.parse_line", [](const ValueVec& a) {
         char sep = sep_at(1, a);
         auto fields = csv_split(a[0]->to_string(), sep);
         std::string out;
@@ -157,8 +125,7 @@ void register_csv_module(
         }
         return Value::make_str(out);
     });
-
-    std_modules["csv"] = mod;
+    b.finish();
 }
 
 }  // namespace vortex
