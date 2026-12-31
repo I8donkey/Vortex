@@ -1,2 +1,42 @@
-// regex 模块声明行（阶段 3.0 占位；迁移行默认 CgMode::Custom）
-inline constexpr std::array<FnDecl, 0> kRegexDecls{};
+// regex 模块声明行（阶段 3.11，全部 Generic）
+// 所有正则参数与字符串参数均为 Conv::ToStr（对应旧分支 val_to_str）；
+// valid/match/search 由旧合并分支拆为 3 行（valid 为 1 参），find/find_all 拆为
+// 2 行（find_all 返回拼接字符串 Str）；Bool 行按旧分支 Int ABI + Direct 复刻。
+inline constexpr std::array<FnDecl, 9> kRegexDecls = {{
+    {"regex", "valid", "regex.valid", "vor_regex_valid",
+     Ty::Bool, Ty::Int, RetConv::Direct, 1, 1, 1, 1, 1,
+     {{Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.valid", "校验正则表达式语法是否合法"},
+    {"regex", "match", "regex.match", "vor_regex_match",
+     Ty::Bool, Ty::Int, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.match", "判断字符串是否整体匹配正则"},
+    {"regex", "search", "regex.search", "vor_regex_search",
+     Ty::Bool, Ty::Int, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.search", "判断字符串中是否包含正则匹配"},
+    {"regex", "escape", "regex.escape", "vor_regex_escape",
+     Ty::Str, Ty::Str, RetConv::Direct, 1, 1, 1, 1, 1,
+     {{Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.escape", "转义字符串中的正则特殊字符"},
+    {"regex", "find", "regex.find", "vor_regex_find",
+     Ty::Str, Ty::Str, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.find", "返回首个匹配子串或空字符串"},
+    {"regex", "split", "regex.split", "vor_regex_split",
+     Ty::StrList, Ty::StrList, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.split", "按正则拆分字符串并返回列表"},
+    {"regex", "find_all", "regex.find_all", "vor_regex_find_all",
+     Ty::Str, Ty::Str, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.find_all", "查找全部匹配并以逗号空格拼接为字符串"},
+    {"regex", "replace", "regex.replace", "vor_regex_replace",
+     Ty::Str, Ty::Str, RetConv::Direct, 3, 3, 3, 3, 3,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}},
+     CgMode::Generic, NoFlags, "regex.replace", "按正则替换字符串内容"},
+    {"regex", "count", "regex.count", "vor_regex_count",
+     Ty::Int, Ty::Int, RetConv::Direct, 2, 2, 2, 2, 2,
+     {{Ty::Str, Conv::ToStr}, {Ty::Str, Conv::ToStr}}, CgMode::Generic, NoFlags,
+     "regex.count", "统计正则匹配次数"},
+}};
