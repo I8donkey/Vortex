@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "interpreter.h"
+#include "stdlib_register.h"
 #include "value.h"
 
 namespace vortex {
@@ -177,36 +178,8 @@ static void write_archive(const std::string& path, std::vector<Entry>& es) {
 
 void register_zip_module(
     std::unordered_map<std::string, ValuePtr>& std_modules) {
-    auto mod = Value::make_module();
-    auto& u = *mod->module_rep;
-
-    auto mk_fn = [](const std::string& mname, const std::string& name,
-                    size_t min_a, size_t max_a,
-                    std::function<ValuePtr(const ValueVec&)> fn) {
-        auto fv = std::make_shared<FunctionValue>();
-        fv->name = name;
-        fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](
-                             const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a ||
-                (max_a != (size_t)-1 && args.size() > max_a))
-                throw RuntimeError(mname + "." + name + " expects " +
-                                   std::to_string(min_a) + "~" +
-                                   std::to_string(max_a) + " args, got " +
-                                   std::to_string(args.size()));
-            return fn(args);
-        };
-        auto v = Value::make_none();
-        v->type = ValueType::Function;
-        v->fn_rep = fv;
-        return v;
-    };
-    auto add = [&](const std::string& n, size_t a0, size_t a1,
-                   std::function<ValuePtr(const ValueVec&)> f) {
-        u[n] = mk_fn("zip", n, a0, a1, std::move(f));
-    };
-
-    add("add", 3, 3, [&](const ValueVec& a) {
+    StdModuleBuilder b("zip", std_modules);
+    b.impl("zip.add", [](const ValueVec& a) {
         std::string zf = a[0]->to_string();
         auto es = zzip::read_archive(zf);
         std::string n = a[1]->to_string();
@@ -232,7 +205,7 @@ void register_zip_module(
         return Value::make_none();
     });
 
-    add("extract", 2, 2, [&](const ValueVec& a) {
+    b.impl("zip.extract", [](const ValueVec& a) {
         auto es = zzip::read_archive(a[0]->to_string());
         std::string n = a[1]->to_string();
         for (const auto& e : es)
@@ -242,12 +215,11 @@ void register_zip_module(
         throw RuntimeError("zip.extract: entry not found");
     });
 
-    add("count", 1, 1, [&](const ValueVec& a) {
+    b.impl("zip.count", [](const ValueVec& a) {
         return Value::make_int(
             (long long)zzip::read_archive(a[0]->to_string()).size());
     });
-
-    add("has", 2, 2, [&](const ValueVec& a) {
+    b.impl("zip.has", [](const ValueVec& a) {
         auto es = zzip::read_archive(a[0]->to_string());
         std::string n = a[1]->to_string();
         for (const auto& e : es)
@@ -255,7 +227,7 @@ void register_zip_module(
         return Value::make_bool(false);
     });
 
-    add("names", 1, 1, [&](const ValueVec& a) {
+    b.impl("zip.names", [](const ValueVec& a) {
         auto r = Value::make_list();
         auto es = zzip::read_archive(a[0]->to_string());
         std::vector<std::string> names;
@@ -264,8 +236,7 @@ void register_zip_module(
         for (auto& n : names) r->list_rep->push_back(Value::make_str(n));
         return r;
     });
-
-    std_modules["zip"] = mod;
+    b.finish();
 }
 
 }  // namespace vortex

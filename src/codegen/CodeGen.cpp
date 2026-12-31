@@ -3908,46 +3908,6 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {p})};
     }
 
-    // ---- 扩展模块转发：zip.（add / extract / count / has） ----
-    if (fname == "zip.add") {
-        llvm::Value* zp = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* nm = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* dt = val_to_str(gen_expr(c->args[2].get()));
-        llvm::Value* fn = decl_vor("vor_zip_add", VType::Void,
-                                   {VType::Str, VType::Str, VType::Str});
-        B->CreateCall(llvm::cast<llvm::Function>(fn), {zp, nm, dt});
-        return nothing();
-    }
-    if (fname == "zip.extract") {
-        llvm::Value* zp = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* nm = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn =
-            decl_vor("vor_zip_extract", VType::Str, {VType::Str, VType::Str});
-        return {VType::Str,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {zp, nm})};
-    }
-    if (fname == "zip.count") {
-        llvm::Value* zp = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn = decl_vor("vor_zip_count", VType::Int, {VType::Str});
-        return {VType::Int,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {zp})};
-    }
-    if (fname == "zip.names") {
-        llvm::Value* zp = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_zip_names", VType::StrList, {VType::Str});
-        return {VType::StrList,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {zp})};
-    }
-    if (fname == "zip.has") {
-        llvm::Value* zp = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* nm = val_to_str(gen_expr(c->args[1].get()));
-        llvm::Value* fn =
-            decl_vor("vor_zip_has", VType::Int, {VType::Str, VType::Str});
-        return {VType::Bool,
-                B->CreateCall(llvm::cast<llvm::Function>(fn), {zp, nm})};
-    }
-
     // ---- 扩展模块转发：sql.（open / close / execute / table_exists） ----
     // db 句柄为不透明 void*（VType::Str=ptr 槽）传递。
     if (fname == "sql.open") {
