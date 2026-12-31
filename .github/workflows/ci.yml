@@ -3,6 +3,7 @@ name: Build, Test & Release
 # Single pipeline: compile -> test -> package (always) -> release notes with
 # the detailed test report. Replaces the former tests.yml + release.yml.
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -11,9 +12,9 @@ on:
         default: v0.1.0
         type: string
       with_llvm:
-        description: 'Also build vtcc (requires LLVM on the runner)'
+        description: 'Deprecated: vtcc/LLVM is always enabled for full golden tests'
         required: false
-        default: false
+        default: true
         type: boolean
       build_linux:
         description: 'Build and test for Linux'
@@ -75,7 +76,7 @@ jobs:
             {"os":"windows-latest","cc":"gcc","cxx":"g++","generator":"Ninja","target":"windows","host":"windows","enabled":"${{ inputs.build_windows }}"},
             {"os":"macos-latest","cc":"clang","cxx":"clang++","generator":"Unix Makefiles","target":"macos","host":"mac","enabled":"${{ inputs.build_macos }}"}
           ]'
-          MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"]=="true"]}))')
+          MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"] in ("true","")]}))')
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "selected matrix: $MATRIX"
 
@@ -134,7 +135,7 @@ jobs:
             echo "::warning::Qt6Config.cmake not found after installing qt6-base-dev"
           fi
       - name: Install LLVM (Linux)
-        if: runner.os == 'Linux' && inputs.with_llvm
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y llvm-dev libclang-dev clang lld
@@ -160,7 +161,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$PREFIXES" >> "$GITHUB_ENV"
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Install LLVM (macOS)
-        if: runner.os == 'macOS' && inputs.with_llvm
+        if: runner.os == 'macOS'
         run: |
           brew install llvm
           echo "LLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm" >> "$GITHUB_ENV"
@@ -202,7 +203,7 @@ jobs:
           mingw-w64-x86_64-qt6-base
           mingw-w64-x86_64-glew
       - name: Install LLVM (Windows)
-        if: runner.os == 'Windows' && inputs.with_llvm
+        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: pacman -S --noconfirm --needed mingw-w64-x86_64-llvm mingw-w64-x86_64-clang mingw-w64-x86_64-lld
       - name: Set CMAKE_PREFIX_PATH (Windows)
@@ -221,17 +222,15 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          LLVM_EXTRA=""
-          if [ "${{ inputs.with_llvm }}" = "true" ]; then LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"; fi
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
-            -DVORTEX_WITH_LLVM=${{ inputs.with_llvm }} \
+            -DVORTEX_WITH_LLVM=ON \
+            -DVORTEX_USE_LLD=OFF \
             -DVORTEX_BUILD_EDITOR=${{ inputs.create_release }} \
-            $LLVM_EXTRA \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
@@ -239,17 +238,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          LLVM_EXTRA=""
-          if [ "${{ inputs.with_llvm }}" = "true" ]; then LLVM_EXTRA="-DVORTEX_USE_LLD=OFF"; fi
           cmake -S . -B build \
             -G "${{ matrix.generator }}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DVORTEX_USE_CPM=OFF \
-            -DVORTEX_WITH_LLVM=${{ inputs.with_llvm }} \
+            -DVORTEX_WITH_LLVM=ON \
+            -DVORTEX_USE_LLD=OFF \
             -DVORTEX_BUILD_EDITOR=${{ inputs.create_release }} \
-            $LLVM_EXTRA \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} \
             -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
@@ -454,7 +451,7 @@ jobs:
 
       # ---------------- test (failures must not block packaging) ----------------
       - name: Smoke test vmake (Unix)
-        if: ${{ always() && inputs.run_tests && runner.os != 'Windows' }}
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os != 'Windows' }}
         continue-on-error: true
         shell: bash
         run: |
@@ -471,7 +468,7 @@ jobs:
             echo "vmake not found, skipping smoke test."
           fi
       - name: Smoke test vmake (Windows)
-        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' }}
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os == 'Windows' }}
         continue-on-error: true
         shell: msys2 {0}
         run: |
@@ -492,34 +489,24 @@ jobs:
             echo "vmake.exe not found, skipping smoke test."
           fi
 
-      - name: Run tests (Linux/macOS)
-        if: ${{ always() && inputs.run_tests && runner.os != 'Windows' }}
-        continue-on-error: true
+      - name: Run tests (Linux/macOS, full golden)
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os != 'Windows' }}
         shell: pwsh
         run: |
           pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
-            -j 4 -t 90 -Retries 2 -InterpOnly -a -JUnit "report-${{ matrix.os }}.xml"
-      - name: Run tests (Windows, interpreter-only)
-        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' && !inputs.with_llvm }}
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
-            -j 4 -t 90 -Retries 2 -InterpOnly -a -JUnit "report-${{ matrix.os }}.xml"
+            -j 4 -t 120 -Retries 2 -JUnit "report-${{ matrix.os }}.xml"
       - name: Run tests (Windows, full golden)
-        if: ${{ always() && inputs.run_tests && runner.os == 'Windows' && inputs.with_llvm }}
-        continue-on-error: true
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           $env:VORTEX_GCC_DIR = "C:/msys64/mingw64"
           pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
-            -j 4 -t 120 -a -JUnit "report-${{ matrix.os }}.xml"
+            -j 4 -t 120 -Retries 2 -JUnit "report-${{ matrix.os }}.xml"
 
       - name: Publish test report
         uses: dorny/test-reporter@v1
-        if: ${{ always() && inputs.run_tests }}
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) }}
         continue-on-error: true
         with:
           name: Vortex Tests (${{ matrix.os }})
@@ -529,7 +516,7 @@ jobs:
           fail-on-empty: false
       - name: Upload test report
         uses: actions/upload-artifact@v4
-        if: ${{ always() && inputs.run_tests }}
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) }}
         continue-on-error: true
         with:
           name: test-report-${{ matrix.os }}

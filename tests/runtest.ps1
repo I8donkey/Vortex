@@ -11,9 +11,9 @@
 #         The interpreter must exit 0 and its stdout must equal the
 #         .expected file content (CRLF-insensitive, trailing-newline-insensitive).
 #         Recommended way to add new test cases: drop a Foo.vt + Foo.expected pair.
-#     * Else if <name> is in the default whitelist, or -All is given ->
-#         GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
-#     * Otherwise the file is skipped (only reported). Use -All to force-run.
+#     * Else -> GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
+#   The full suite runs by default (no whitelist gate). -All is kept only for
+#   backwards compatibility with existing command lines.
 #
 # Timeout: every single run/compile step is killed after -TimeoutSec seconds
 #          (default 20) and reported as "run time exceeded", so a hanging test
@@ -58,7 +58,7 @@ if ($Help) {
     Write-Host "  -j, -MaxConcurrency <num>   Parallel workers (default: 8)"
     Write-Host "  -t, -TimeoutSec <sec>       Kill a step after N seconds (default: 20)"
     Write-Host "  -v, -Verbose                Show actual build/run commands"
-    Write-Host "  -a, -All                    Also golden-verify *.vt not in whitelist"
+    Write-Host "  -a, -All                    Accepted for compatibility (full suite is default)"
     Write-Host "  -InterpOnly                 Only run the interpreter (no vtcc)"
     Write-Host "  -JUnit <path>               Write a JUnit XML report"
     Write-Host "  -Skip <name[,name...]>      Skip the listed tests"
@@ -167,15 +167,12 @@ $skipSet = @{}
 foreach ($s in $Skip) { if ($s) { $skipSet[$s] = $true } }
 foreach ($n in $discovered) {
     if ($skipSet.ContainsKey($n)) { continue }
-    $hasExpected = Test-Path (Join-Path $testsDir "$n.expected")
-    if ($hasExpected) { $tests += $n; continue }
-    if ($whitelist -contains $n) { $tests += $n; continue }
-    if ($All) { $tests += $n } else { $skipped += $n }
+    $tests += $n
 }
 $tests = @($tests | Sort-Object -Unique)
 
 Write-Host "Discovered $($discovered.Count) .vt files."
-Write-Host "Testing $($tests.Count); skipped $($skipped.Count) (use -All to run skipped)."
+Write-Host "Testing $($tests.Count); skipped $($skipped.Count)."
 if ($Skip.Count -gt 0) { Write-Host ("Explicitly skipped: " + ($Skip -join ", ")) -ForegroundColor DarkGray }
 Write-Host "Timeout per step: $TimeoutSec s"
 Write-Host ("Mode: " + ($(if ($InterpOnly) { "interpreter-only" } else { "golden (interp vs compiler)" })))
@@ -534,7 +531,7 @@ if ($failCount -eq 0) {
     Write-Host ("$failCount FAILED") -ForegroundColor Red
 }
 if ($skipped.Count -gt 0) {
-    Write-Host ("Skipped (add .expected or pass -All): " + ($skipped -join ", ")) -ForegroundColor DarkGray
+    Write-Host ("Skipped: " + ($skipped -join ", ")) -ForegroundColor DarkGray
 }
 
 # ---- JUnit XML report ----
