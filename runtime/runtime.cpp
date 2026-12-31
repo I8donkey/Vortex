@@ -523,18 +523,125 @@ VBin* vor_bin_concat(VBin* a, VBin* b) {
 }
 
 // ========== 异常：setjmp/longjmp (P3 try/catch) ==========
+// ---- 运行期源码坐标与调用帧（阶段 1.3）----
+// 与解释器一致：行/列随当前执行的语句更新（线程局部）；源文件路径与内容按进程
+// 缓存一次，未捕获错误按 "path:line:col: error: msg" + caret + "at fn (file:line)" 输出。
+static std::string rt_source_path_;
+static std::vector<std::string> rt_src_lines_;
+static thread_local long long rt_last_line_ = 1;
+static thread_local long long rt_last_col_ = 1;
+
+struct RT_CallFrame {
+    std::string fn;
+    long long line = 0;  // 该函数被调用处所在语句的行号
+};
+static thread_local std::vector<RT_CallFrame> rt_frames_;
+
+void vor_set_source_path(const char* path) {
+    rt_source_path_ = path ? path : "";
+    rt_src_lines_.clear();
+    if (!rt_source_path_.empty()) {
+        std::ifstream in(rt_source_path_, std::ios::binary);
+        if (in) {
+            std::ostringstream oss;
+            oss << in.rdbuf();
+            std::string src = oss.str(), line;
+            for (char c : src) {
+                if (c == '\n') {
+                    rt_src_lines_.push_back(line);
+                    line.clear();
+                } else {
+                    line.push_back(c);
+                }
+            }
+            rt_src_lines_.push_back(line);
+        }
+    }
+}
+
+void vor_set_loc(long long line, long long col) {
+    rt_last_line_ = line;
+    rt_last_col_ = col;
+}
+
+long long vor_last_line(void) {
+    return rt_last_line_;
+}
+
+void vor_frame_push(const char* name, long long call_line) {
+    rt_frames_.push_back(RT_CallFrame{name ? name : "", call_line});
+}
+
+void vor_frame_pop(void) {
+    if (!rt_frames_.empty()) rt_frames_.pop_back();
+}
+
+static std::vector<std::string> snapshot_rt_frames() {
+    std::vector<std::string> out;
+    const std::string path =
+        rt_source_path_.empty() ? "<script>" : rt_source_path_;
+    out.reserve(rt_frames_.size());
+    for (auto it = rt_frames_.rbegin(); it != rt_frames_.rend(); ++it) {
+        std::string fn = it->fn.empty() ? "<anonymous>" : it->fn;
+        out.push_back("at " + fn + " (" + path + ":" +
+                      std::to_string(it->line) + ")");
+    }
+    return out;
+}
+
+static std::string format_rt_diagnostic(long long line, long long col,
+                                        const std::string& msg) {
+    std::string out;
+    if (!rt_source_path_.empty())
+        out += rt_source_path_ + ":" + std::to_string(line) + ":" +
+               std::to_string(col) + ": ";
+    out += "error: " + msg + "\n";
+    if (line >= 1 && static_cast<size_t>(line - 1) < rt_src_lines_.size()) {
+        const std::string& src_line =
+            rt_src_lines_[static_cast<size_t>(line - 1)];
+        out += "  | " + src_line + "\n  | ";
+        long long caret = col < 1 ? 1 : col;
+        for (long long i = 1; i < caret; ++i) out += ' ';
+        out += "^\n";
+    }
+    return out;
+}
+
 // vor_ex_setjmp/vor_ex_longjmp 必须保存*调用方*帧（代码生成函数的帧），不能用
 // C 库 setjmp 包一层：包装函数返回后其栈帧即失效，longjmp 回去属 UB。
 // 因此各架构都提供自实现版本：
 //   * Win64：UCRT 不导出普通 `setjmp`（它是 SEH 内建），asm 版同时避免 DLL 入口依赖；
 //   * x86_64 SysV（Linux/BSD/macOS）与 AArch64：保存 callee-saved + 返回地址。
+// 异常数据模型与解释器 RuntimeError/cur_exc 对齐：
+//   * 新抛出时快照当前调用帧与 last_line/last_col 作为原始 trace/origin；
+//   * longjmp 前把目标 handler 从 rt_ex_top_ 摘下，使 catch 体内抛出/重抛自然进入
+//     外层 handler 而不是重入本 catch；同时把 rt_frames_ 回退到本 try 所在函数的
+//     调用帧深度（native 栈帧已被 longjmp 展开）。
+//   * 被捕获异常在 catch 执行期间置于 rt_cur_exc_（对应解释器 cur_exc_ref()），
+//     嵌套 catch 通过 guard 保存/恢复上一层上下文。
+struct RT_ExcData {
+    std::string type;
+    std::string msg;
+    std::vector<std::string> trace;  // "at fn (file:line)" 列表，最内层在前
+    long long line = 0;
+    long long col = 0;
+    bool active = false;
+};
+
 struct RT_ExFrame {
-    void* jb;
-    char msg[512];
-    char etype[64];
-    RT_ExFrame* prev;
+    void* jb = nullptr;
+    RT_ExFrame* prev = nullptr;
+    size_t call_depth = 0;
+    RT_ExcData ex;
 };
 static thread_local RT_ExFrame* rt_ex_top_ = nullptr;
+static thread_local RT_ExFrame* rt_last_caught_ = nullptr;
+static thread_local RT_ExcData rt_cur_exc_;
+
+struct RT_ExGuard {
+    RT_ExFrame* frame = nullptr;
+    RT_ExcData saved_exc;
+};
 
 #if defined(_WIN32) && defined(__x86_64__)
 #ifndef VORTEX_RT_EXJMP_ASM
@@ -700,39 +807,109 @@ extern "C" void vor_ex_longjmp(void* jb, int val) {
 #endif  // _WIN32 && __x86_64__ / __x86_64__ / __aarch64__
 
 void vor_ex_push(void* jb) {
-    RT_ExFrame* f = (RT_ExFrame*)xmalloc(sizeof(RT_ExFrame));
+    RT_ExFrame* f = new RT_ExFrame();
     f->jb = jb;
-    f->msg[0] = '\0';
-    std::snprintf(f->etype, sizeof(f->etype), "%s", "Error");
+    f->call_depth = rt_frames_.size();
     f->prev = rt_ex_top_;
     rt_ex_top_ = f;
 }
 void vor_ex_pop(void) {
     if (rt_ex_top_) {
-        RT_ExFrame* p = rt_ex_top_->prev;
-        std::free(rt_ex_top_);
-        rt_ex_top_ = p;
+        RT_ExFrame* f = rt_ex_top_;
+        rt_ex_top_ = f->prev;
+        delete f;
     }
 }
+
+static VORTEX_RT_NORETURN void throw_record(const RT_ExcData& exc) {
+    // 先拷贝：exc 可能引用后续被替换/释放的 RT_ExFrame 字段
+    RT_ExcData ex = exc;
+    if (!rt_ex_top_) {
+        // 未捕获运行时错误：诊断输出到 stderr，退出码统一为 1（不再 abort）
+        long long line = ex.line > 0 ? ex.line : rt_last_line_;
+        long long col = ex.line > 0 ? ex.col : rt_last_col_;
+        std::string text = format_rt_diagnostic(line, col, ex.msg);
+        for (const auto& f : ex.trace) text += "  " + f + "\n";
+        std::fflush(stdout);
+        std::fputs(text.c_str(), stderr);
+        std::fflush(stderr);
+        std::exit(1);
+    }
+    RT_ExFrame* target = rt_ex_top_;
+    rt_ex_top_ = target->prev;
+    if (target->call_depth <= rt_frames_.size())
+        rt_frames_.resize(target->call_depth);
+    else
+        rt_frames_.clear();
+    target->ex = ex;
+    rt_last_caught_ = target;
+    vor_ex_longjmp(target->jb, 1);
+    std::abort();  // 不可达
+}
+
 void VORTEX_RT_NORETURN vor_throw_str(VStr* msg) {
     vor_throw_typed(nullptr, msg);
 }
 void VORTEX_RT_NORETURN vor_throw_typed(VStr* type, VStr* msg) {
-    if (rt_ex_top_) {
-        std::snprintf(rt_ex_top_->msg, sizeof(rt_ex_top_->msg), "%s",
-                      msg ? msg->data : "");
-        std::snprintf(rt_ex_top_->etype, sizeof(rt_ex_top_->etype), "%s",
-                      (type && type->data[0]) ? type->data : "Error");
-        vor_ex_longjmp(rt_ex_top_->jb, 1);
-    }
-    std::fprintf(stderr, "%s\n", msg ? msg->data : "");
-    std::abort();
+    RT_ExcData ex;
+    ex.type = (type && type->data[0]) ? type->data : "Error";
+    ex.msg = msg ? msg->data : "";
+    ex.trace = snapshot_rt_frames();
+    ex.line = rt_last_line_;
+    ex.col = rt_last_col_;
+    ex.active = true;
+    throw_record(ex);
+}
+void VORTEX_RT_NORETURN vor_rethrow(void) {
+    if (rt_cur_exc_.active) throw_record(rt_cur_exc_);
+    RT_ExcData ex;
+    ex.type = "Error";
+    ex.msg = "No active exception to re-raise";
+    ex.trace = snapshot_rt_frames();
+    ex.line = rt_last_line_;
+    ex.col = rt_last_col_;
+    ex.active = true;
+    throw_record(ex);
 }
 VStr* vor_ex_caught(void) {
-    return vor_str_from_cstr(rt_ex_top_ ? rt_ex_top_->msg : "");
+    return vor_str_from_cstr(rt_cur_exc_.msg.c_str());
 }
 VStr* vor_ex_type(void) {
-    return vor_str_from_cstr(rt_ex_top_ ? rt_ex_top_->etype : "Error");
+    return vor_str_from_cstr(rt_cur_exc_.active ? rt_cur_exc_.type.c_str()
+                                               : "Error");
+}
+
+void* vor_ex_begin_catch(void) {
+    RT_ExGuard* g = new RT_ExGuard();
+    g->frame = rt_last_caught_;
+    rt_last_caught_ = nullptr;
+    g->saved_exc = rt_cur_exc_;
+    if (g->frame) {
+        rt_cur_exc_ = g->frame->ex;
+        rt_cur_exc_.active = true;
+    }
+    return static_cast<void*>(g);
+}
+void vor_ex_end_catch(void* guard) {
+    if (!guard) return;
+    RT_ExGuard* g = static_cast<RT_ExGuard*>(guard);
+    rt_cur_exc_ = g->saved_exc;
+    delete g->frame;
+    delete g;
+}
+void VORTEX_RT_NORETURN vor_ex_rethrow_guard(void* guard) {
+    if (!guard) vor_rethrow();
+    RT_ExGuard* g = static_cast<RT_ExGuard*>(guard);
+    bool has = g->frame != nullptr;
+    RT_ExcData ex;
+    if (has) ex = g->frame->ex;
+    rt_cur_exc_ = g->saved_exc;
+    delete g->frame;
+    delete g;
+    if (has) throw_record(ex);
+    vor_throw_typed(vor_str_from_cstr("Error"),
+                    vor_str_from_cstr("No active exception to re-raise"));
+    std::abort();  // 不可达
 }
 
 // ========== 精确十进制（extfloat）==========

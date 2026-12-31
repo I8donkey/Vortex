@@ -5,12 +5,24 @@
 
 #include <set>
 
+#include "diagnostics.h"
 #include "lexer.h"
 #include "pack.h"
 #include "parser.h"
 
 namespace vortex {
 namespace cg {
+
+// 词法/语法错误统一走 file:line:col: error: msg + caret（与解释器一致）
+static std::string format_frontend_diags(
+    const std::vector<Diagnostic>& diags, const std::string& path,
+    const std::string& src) {
+    std::string out;
+    auto lines = split_source_lines(src);
+    for (const auto& d : diags)
+        out += format_diagnostic(path, d.line, d.col, d.message, lines);
+    return out;
+}
 
 // 编译器已转发/已知的内建、扩展模块名：import 它们不当作 "用户源码模块"。
 static const std::set<std::string>& builtin_modules() {
@@ -267,28 +279,29 @@ static bool load_and_merge(const std::string& module,
         return false;
     }
 
-    std::string src;
-    if (!pack::find_module_source(module, base_dir, src, err)) {
+    std::string src, found_path;
+    if (!pack::find_module_source(module, base_dir, src, err, &found_path)) {
         visiting.erase(module);
         return false;
     }
+    const std::string diag_path = found_path.empty() ? module : found_path;
 
     Lexer lex(src);
     auto toks = lex.tokenize();
-    if (!lex.errors().empty()) {
-        err = "module '" + module + "' lex error: " + lex.errors()[0];
+    if (!lex.diagnostics().empty()) {
+        err = format_frontend_diags(lex.diagnostics(), diag_path, src);
         visiting.erase(module);
         return false;
     }
     Parser parser(toks);
     std::unique_ptr<Program> mp = parser.parse_program();
-    if (!mp) {
-        err = "module '" + module + "' parse failed";
+    if (!parser.diagnostics().empty()) {
+        err = format_frontend_diags(parser.diagnostics(), diag_path, src);
         visiting.erase(module);
         return false;
     }
-    if (!parser.errors().empty()) {
-        err = "module '" + module + "' parse error: " + parser.errors()[0];
+    if (!mp) {
+        err = "module '" + module + "' parse failed";
         visiting.erase(module);
         return false;
     }
@@ -318,18 +331,18 @@ bool collect_modules(const std::string& main_src, const std::string& main_path,
     // 主程序解析
     Lexer lex(main_src);
     auto toks = lex.tokenize();
-    if (!lex.errors().empty()) {
-        err = lex.errors()[0];
+    if (!lex.diagnostics().empty()) {
+        err = format_frontend_diags(lex.diagnostics(), main_path, main_src);
         return false;
     }
     Parser parser(toks);
     std::unique_ptr<Program> main = parser.parse_program();
-    if (!main) {
-        err = "parse failed";
+    if (!parser.diagnostics().empty()) {
+        err = format_frontend_diags(parser.diagnostics(), main_path, main_src);
         return false;
     }
-    if (!parser.errors().empty()) {
-        err = parser.errors()[0];
+    if (!main) {
+        err = "parse failed";
         return false;
     }
 

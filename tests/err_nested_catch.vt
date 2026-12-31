@@ -1,0 +1,19 @@
+# 阶段 1.3 错误用例：跨层 catch 重抛（类型化 raise e + 外层 raise;）保留原始位置与调用栈
+def inner() {
+    int x = int("deep-err");
+    return x;
+}
+
+def outer() {
+    try {
+        return inner();
+    } catch (ValueError e) {
+        raise e;
+    }
+}
+
+try {
+    outer();
+} catch (e) {
+    raise;
+}

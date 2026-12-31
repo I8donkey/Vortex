@@ -12,6 +12,7 @@
 
 #include "../suggest.h"
 #include "codegen/ModuleLoader.h"
+#include "diagnostics.h"
 #include "interpreter.h"
 #include "lexer.h"
 #include "parser.h"
@@ -197,12 +198,17 @@ struct LVal {
     llvm::Value* live_slot = nullptr;
     // True after `del name`; lookup skips it but redeclaration can reuse slot.
     bool binding_deleted = false;
+    // True for variables bound by a typed catch (`catch (ValueError e)`): in the
+    // interpreter that variable is an Error object keeping the original
+    // origin/trace, so `raise e;` rethrows the caught record instead of a fresh one.
+    bool is_caught_error = false;
 };
 
 // ==================== 代码生成器 ====================
 class Gen {
    public:
-    Gen(const Program& p, const BuildConfig& cfg) : prog_(p), cfg_(cfg) {
+    Gen(const Program& p, const BuildConfig& cfg, std::string source_path = {})
+        : prog_(p), cfg_(cfg), source_path_(std::move(source_path)) {
         fns_["print"] = std::make_pair(VType::Void, Builtin::Print);
         fns_["math.pow"] = std::make_pair(VType::Float, Builtin::Pow);
         fns_["math.sqrt"] = std::make_pair(VType::Float, Builtin::Sqrt);
@@ -216,6 +222,7 @@ class Gen {
     enum class Builtin { Print, Pow, Sqrt, Fabs, None };
     const Program& prog_;
     const BuildConfig& cfg_;
+    std::string source_path_;  // 脚本源码路径（嵌入产物供运行期诊断使用）
     llvm::Module* mod_ = nullptr;
     llvm::IRBuilder<>* B = nullptr;
 
@@ -259,6 +266,11 @@ class Gen {
     std::vector<llvm::BasicBlock*> break_blocks_;
     // lambda 序列号（生成唯一匿名函数名）
     int lam_seq_ = 0;
+    // 异常清理栈（当前函数内按词法嵌套顺序）：nullptr = vor_ex_pop()（活跃 try），
+    // 非空 = vor_ex_end_catch(guard)（活跃 catch）。供 return/break/continue 在非
+    // 正常跳出 try/catch 时成对释放 handler/恢复异常上下文。
+    std::vector<llvm::Value*> eh_cleanups_;
+    std::vector<size_t> loop_eh_marks_;  // 每层循环入口对应的 eh_cleanups_ 下标
     // 内建函数表
     std::unordered_map<std::string, std::pair<VType, Builtin>> fns_;
 
@@ -384,6 +396,10 @@ class Gen {
     // 闭包（P3）：生成 lambda 匿名函数并构造闭包值
     LVal gen_lambda(const LambdaExpr* le);
     void gen_return(const ReturnStmt* s);
+    // 运行期坐标/调用帧/异常清理发射辅助
+    void emit_frame_push(const std::string& name);
+    void emit_frame_pop();
+    void emit_eh_cleanups(size_t base);
 
     // 变量
     llvm::AllocaInst* make_alloca(VType t, llvm::Function* f, const char* nm);
@@ -8136,8 +8152,38 @@ void Gen::gen_block(const std::vector<StmtPtr>& body) {
     scopes_.pop_back();
 }
 
+void Gen::emit_frame_push(const std::string& name) {
+    llvm::Value* cl = B->CreateCall(
+        declare_runtime("vor_last_line", B->getInt64Ty(), {}), {}, "call.line");
+    B->CreateCall(declare_runtime("vor_frame_push", B->getVoidTy(),
+                                  {B->getPtrTy(), B->getInt64Ty()}),
+                  {cstr(name), cl});
+}
+
+void Gen::emit_frame_pop() {
+    B->CreateCall(
+        declare_runtime("vor_frame_pop", B->getVoidTy(), {}), {});
+}
+
+void Gen::emit_eh_cleanups(size_t base) {
+    if (base > eh_cleanups_.size()) base = eh_cleanups_.size();
+    for (size_t i = eh_cleanups_.size(); i > base; --i) {
+        llvm::Value* g = eh_cleanups_[i - 1];
+        if (!g) {
+            B->CreateCall(
+                declare_runtime("vor_ex_pop", B->getVoidTy(), {}), {});
+        } else {
+            B->CreateCall(declare_runtime("vor_ex_end_catch", B->getVoidTy(),
+                                          {B->getPtrTy()}),
+                          {g});
+        }
+    }
+}
+
 void Gen::gen_return(const ReturnStmt* s) {
     if (!s->value) {
+        emit_eh_cleanups(0);
+        if (!function_scope_indices_.empty()) emit_frame_pop();
         B->CreateRetVoid();
         return;
     }
@@ -8176,6 +8222,8 @@ void Gen::gen_return(const ReturnStmt* s) {
             v.type = rt;
         }
     }
+    emit_eh_cleanups(0);
+    if (!function_scope_indices_.empty()) emit_frame_pop();
     B->CreateRet(v.val);
 }
 
@@ -8315,6 +8363,15 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
         VType saved_fn_ret = fn_ret_;
         fn_ret_ = retType;
         if (debug_on()) dbg_begin_func(fn, fname.c_str());
+        emit_frame_push("<lambda>");
+        auto saved_eh = std::move(eh_cleanups_);
+        auto saved_loop_eh = std::move(loop_eh_marks_);
+        auto saved_breaks = std::move(break_blocks_);
+        auto saved_conts = std::move(continue_blocks_);
+        eh_cleanups_.clear();
+        loop_eh_marks_.clear();
+        break_blocks_.clear();
+        continue_blocks_.clear();
         scopes_.emplace_back();
         function_scope_indices_.push_back(scopes_.size() - 1);
         bool saved_toplevel = top_level_;
@@ -8362,6 +8419,7 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
             gen_stmt(st.get());
         }
         if (!block_has_term(B->GetInsertBlock())) {
+            emit_frame_pop();
             if (retType == VType::Void || retType == VType::None)
                 B->CreateRet(llvm::Constant::getNullValue(B->getInt64Ty()));
             else
@@ -8369,6 +8427,10 @@ LVal Gen::gen_lambda(const LambdaExpr* le) {
         }
         scopes_.pop_back();
         function_scope_indices_.pop_back();
+        eh_cleanups_ = std::move(saved_eh);
+        loop_eh_marks_ = std::move(saved_loop_eh);
+        break_blocks_ = std::move(saved_breaks);
+        continue_blocks_ = std::move(saved_conts);
         cur_sp_ = saved_sp;
         dbg_line_ = saved_dbg_line;
         top_level_ = saved_toplevel;
@@ -8510,6 +8572,13 @@ void Gen::gen_del(const DelStmt* ds) {
 
 void Gen::gen_stmt(const Stmt* s) {
     dbg_step_line();
+    // 语句级源码坐标（与解释器 execute() 一样仅在 line>0 时更新）
+    if (s && s->line > 0 && cur_bb() && !block_has_term(cur_bb())) {
+        B->CreateCall(declare_runtime("vor_set_loc", B->getVoidTy(),
+                                      {B->getInt64Ty(), B->getInt64Ty()}),
+                      {B->getInt64(s->line),
+                       B->getInt64(s->col > 0 ? s->col : 1)});
+    }
     switch (s->kind) {
         case StmtKind::VarDecl: {
             auto* vd = static_cast<const VarDeclStmt*>(s);
@@ -8898,6 +8967,7 @@ void Gen::gen_stmt(const Stmt* s) {
             B->SetInsertPoint(bodyBB);
             continue_blocks_.push_back(condBB);
             break_blocks_.push_back(endBB);
+            loop_eh_marks_.push_back(eh_cleanups_.size());
             for (auto& st : w->body->stmts) {
                 if (block_has_term(cur_bb())) break;
                 gen_stmt(st.get());
@@ -8905,6 +8975,7 @@ void Gen::gen_stmt(const Stmt* s) {
             if (!block_has_term(cur_bb())) B->CreateBr(condBB);
             break_blocks_.pop_back();
             continue_blocks_.pop_back();
+            loop_eh_marks_.pop_back();
 
             B->SetInsertPoint(endBB);
             break;
@@ -9024,6 +9095,7 @@ void Gen::gen_stmt(const Stmt* s) {
             scopes_.back()[fi->var] = loop_val;
             continue_blocks_.push_back(updBB);
             break_blocks_.push_back(endBB);
+            loop_eh_marks_.push_back(eh_cleanups_.size());
             for (auto& st : fi->body->stmts) {
                 if (block_has_term(B->GetInsertBlock())) break;
                 gen_stmt(st.get());
@@ -9031,6 +9103,7 @@ void Gen::gen_stmt(const Stmt* s) {
             if (!block_has_term(cur_bb())) B->CreateBr(updBB);
             break_blocks_.pop_back();
             continue_blocks_.pop_back();
+            loop_eh_marks_.pop_back();
             scopes_.pop_back();
 
             B->SetInsertPoint(endBB);
@@ -9068,6 +9141,8 @@ void Gen::gen_stmt(const Stmt* s) {
             B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
                               "vor_ex_push", VType::Void, {VType::Str})),
                           {B->CreatePointerCast(jb, B->getPtrTy())});
+            size_t saved_eh = eh_cleanups_.size();
+            eh_cleanups_.push_back(nullptr);
             for (auto& st : tc->try_body->stmts) {
                 if (block_has_term(B->GetInsertBlock())) break;
                 gen_stmt(st.get());
@@ -9079,11 +9154,18 @@ void Gen::gen_stmt(const Stmt* s) {
                 gen_finally();
                 B->CreateBr(endBB);
             }
+            eh_cleanups_.resize(saved_eh);
 
             // ---- catch 分支 ----
+            // 进入 catchBB 时，抛出方已在 longjmp 前把该 handler 从 rt_ex_top_
+            // 摘下并填好异常记录；vor_ex_begin_catch 激活该异常上下文供
+            // `raise;` / 错误对象变量重抛，并返回 guard 供退出 catch 时恢复。
             B->SetInsertPoint(catchBB);
+            llvm::Value* guard = B->CreateCall(
+                declare_runtime("vor_ex_begin_catch", B->getPtrTy(), {}), {},
+                "catch.guard");
             if (tc->catch_body) {
-                // 写了类型：先按类型过滤；不匹配则带上原类型与消息继续向上抛
+                // 写了类型：先按类型过滤；不匹配则保留原类型/坐标/调用栈向上抛
                 llvm::BasicBlock* bodyBB = mkBB("try.catch.body");
                 if (!tc->exception_type.empty() &&
                     tc->exception_type != "Error") {
@@ -9100,21 +9182,10 @@ void Gen::gen_stmt(const Stmt* s) {
                     B->CreateCondBr(B->CreateICmpEQ(cmp, B->getInt32(0)),
                                     bodyBB, mismatchBB);
                     B->SetInsertPoint(mismatchBB);
-                    llvm::Value* ty2 =
-                        B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                          "vor_ex_type", VType::Str, {})),
-                                      {});
-                    llvm::Value* mv2 =
-                        B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                          "vor_ex_caught", VType::Str, {})),
-                                      {});
-                    B->CreateCall(llvm::cast<llvm::Function>(
-                                      decl_vor("vor_ex_pop", VType::Void, {})),
-                                  {});
-                    B->CreateCall(llvm::cast<llvm::Function>(
-                                      decl_vor("vor_throw_typed", VType::Void,
-                                               {VType::Str, VType::Str})),
-                                  {ty2, mv2});
+                    B->CreateCall(
+                        declare_runtime("vor_ex_rethrow_guard",
+                                        B->getVoidTy(), {B->getPtrTy()}),
+                        {guard});
                     B->CreateUnreachable();
                 } else {
                     B->CreateBr(bodyBB);
@@ -9132,35 +9203,33 @@ void Gen::gen_stmt(const Stmt* s) {
                     llvm::AllocaInst* slot =
                         make_alloca(VType::Str, F, tc->exception_var.c_str());
                     B->CreateStore(msgv, slot);
-                    scopes_.back()[tc->exception_var] = LVal{
-                        VType::Str, B->CreateLoad(B->getPtrTy(), slot), slot};
+                    LVal lv{VType::Str, B->CreateLoad(B->getPtrTy(), slot), slot};
+                    lv.is_caught_error = !tc->exception_type.empty();
+                    scopes_.back()[tc->exception_var] = lv;
                 }
+                eh_cleanups_.push_back(guard);
                 for (auto& st : tc->catch_body->stmts) {
                     if (block_has_term(B->GetInsertBlock())) break;
                     gen_stmt(st.get());
                 }
-                scopes_.pop_back();
-                top_level_ = saved_top;
                 if (!block_has_term(B->GetInsertBlock())) {
-                    B->CreateCall(llvm::cast<llvm::Function>(
-                                      decl_vor("vor_ex_pop", VType::Void, {})),
-                                  {});
+                    B->CreateCall(
+                        declare_runtime("vor_ex_end_catch", B->getVoidTy(),
+                                        {B->getPtrTy()}),
+                        {guard});
                     gen_finally();
                     B->CreateBr(endBB);
                 }
+                eh_cleanups_.resize(saved_eh);
+                scopes_.pop_back();
+                top_level_ = saved_top;
             } else {
-                // 无 catch：运行 finally 后重新抛出（对父级 handler）
+                // 无 catch：运行 finally 后按原异常记录重新抛出（对父级 handler）
                 gen_finally();
-                llvm::Value* msgv =
-                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                      "vor_ex_caught", VType::Str, {})),
-                                  {});
-                B->CreateCall(llvm::cast<llvm::Function>(
-                                  decl_vor("vor_ex_pop", VType::Void, {})),
-                              {});
-                B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                  "vor_throw_str", VType::Void, {VType::Str})),
-                              {msgv});
+                B->CreateCall(
+                    declare_runtime("vor_ex_rethrow_guard", B->getVoidTy(),
+                                    {B->getPtrTy()}),
+                    {guard});
                 B->CreateUnreachable();
             }
 
@@ -9238,18 +9307,24 @@ void Gen::gen_stmt(const Stmt* s) {
             llvm::Function* throwFn = llvm::cast<llvm::Function>(decl_vor(
                 "vor_throw_typed", VType::Void, {VType::Str, VType::Str}));
             if (!rs->value) {
-                // raise;  重抛当前异常（类型 + 消息）
-                llvm::Value* ty =
-                    B->CreateCall(llvm::cast<llvm::Function>(
-                                      decl_vor("vor_ex_type", VType::Str, {})),
-                                  {});
-                llvm::Value* mv =
-                    B->CreateCall(llvm::cast<llvm::Function>(decl_vor(
-                                      "vor_ex_caught", VType::Str, {})),
-                                  {});
-                B->CreateCall(throwFn, {ty, mv});
+                // raise;  重抛当前捕获的异常记录（保留原始类型/坐标/调用栈）
+                B->CreateCall(
+                    declare_runtime("vor_rethrow", B->getVoidTy(), {}), {});
                 B->CreateUnreachable();
                 break;
+            }
+            // 类型化 catch 得到的错误对象变量：`raise e;` 原样重抛原始异常记录
+            if (rs->value->kind == ExprKind::Identifier) {
+                const std::string& nm =
+                    static_cast<const IdentifierExpr*>(rs->value.get())->name;
+                LVal lv;
+                if (lookup_var(nm, lv) && lv.is_caught_error) {
+                    B->CreateCall(
+                        declare_runtime("vor_rethrow", B->getVoidTy(), {}),
+                        {});
+                    B->CreateUnreachable();
+                    break;
+                }
             }
             // raise 表达式;  内建错误构造器 -> 取其类型名与首个实参作消息
             std::string etype = "Error";
@@ -9431,6 +9506,15 @@ void Gen::gen_stmt(const Stmt* s) {
             llvm::DISubprogram* saved_sp = cur_sp_;
             unsigned saved_dbg_line = dbg_line_;
             if (debug_on()) dbg_begin_func(fn, fd->name.c_str());
+            emit_frame_push(fd->name);
+            auto saved_eh = std::move(eh_cleanups_);
+            auto saved_loop_eh = std::move(loop_eh_marks_);
+            auto saved_breaks = std::move(break_blocks_);
+            auto saved_conts = std::move(continue_blocks_);
+            eh_cleanups_.clear();
+            loop_eh_marks_.clear();
+            break_blocks_.clear();
+            continue_blocks_.clear();
             scopes_.emplace_back();
             function_scope_indices_.push_back(scopes_.size() - 1);
             bool saved_toplevel = top_level_;
@@ -9458,10 +9542,16 @@ void Gen::gen_stmt(const Stmt* s) {
                 if (block_has_term(B->GetInsertBlock())) break;
                 gen_stmt(st.get());
             }
-            if (!block_has_term(B->GetInsertBlock()))
+            if (!block_has_term(B->GetInsertBlock())) {
+                emit_frame_pop();
                 B->CreateRet(llvm::Constant::getNullValue(llvm_type(rt)));
+            }
             scopes_.pop_back();
             function_scope_indices_.pop_back();
+            eh_cleanups_ = std::move(saved_eh);
+            loop_eh_marks_ = std::move(saved_loop_eh);
+            break_blocks_ = std::move(saved_breaks);
+            continue_blocks_ = std::move(saved_conts);
             cur_sp_ = saved_sp;
             dbg_line_ = saved_dbg_line;
             top_level_ = saved_toplevel;
@@ -9477,15 +9567,21 @@ void Gen::gen_stmt(const Stmt* s) {
         case StmtKind::Break: {
             if (break_blocks_.empty())
                 throw std::runtime_error("break outside of a loop");
-            if (!block_has_term(cur_bb()))
+            if (!block_has_term(cur_bb())) {
+                if (!loop_eh_marks_.empty())
+                    emit_eh_cleanups(loop_eh_marks_.back());
                 B->CreateBr(break_blocks_.back());
+            }
             break;
         }
         case StmtKind::Continue: {
             if (continue_blocks_.empty())
                 throw std::runtime_error("continue outside of a loop");
-            if (!block_has_term(cur_bb()))
+            if (!block_has_term(cur_bb())) {
+                if (!loop_eh_marks_.empty())
+                    emit_eh_cleanups(loop_eh_marks_.back());
                 B->CreateBr(continue_blocks_.back());
+            }
             break;
         }
         default:
@@ -9824,6 +9920,15 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
     llvm::DISubprogram* saved_sp = cur_sp_;
     unsigned saved_dbg_line = dbg_line_;
     if (debug_on()) dbg_begin_func(fn, mname.c_str());
+    emit_frame_push(fd->name);
+    auto saved_eh = std::move(eh_cleanups_);
+    auto saved_loop_eh = std::move(loop_eh_marks_);
+    auto saved_breaks = std::move(break_blocks_);
+    auto saved_conts = std::move(continue_blocks_);
+    eh_cleanups_.clear();
+    loop_eh_marks_.clear();
+    break_blocks_.clear();
+    continue_blocks_.clear();
     scopes_.emplace_back();
     function_scope_indices_.push_back(scopes_.size() - 1);
     bool saved_toplevel = top_level_;
@@ -9849,10 +9954,16 @@ void Gen::gen_method_fn(const std::string& cls, const FunctionDefStmt* fd) {
         if (block_has_term(B->GetInsertBlock())) break;
         gen_stmt(st.get());
     }
-    if (!block_has_term(B->GetInsertBlock()))
+    if (!block_has_term(B->GetInsertBlock())) {
+        emit_frame_pop();
         B->CreateRet(llvm::Constant::getNullValue(llvm_type(rt)));
+    }
     scopes_.pop_back();
     function_scope_indices_.pop_back();
+    eh_cleanups_ = std::move(saved_eh);
+    loop_eh_marks_ = std::move(saved_loop_eh);
+    break_blocks_ = std::move(saved_breaks);
+    continue_blocks_ = std::move(saved_conts);
     cur_sp_ = saved_sp;
     dbg_line_ = saved_dbg_line;
     top_level_ = saved_toplevel;
@@ -10292,6 +10403,15 @@ void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
     llvm::DISubprogram* saved_sp = cur_sp_;
     unsigned saved_dbg_line = dbg_line_;
     if (debug_on()) dbg_begin_func(fn, fnname.c_str());
+    emit_frame_push("operator" + od->op);
+    auto saved_eh = std::move(eh_cleanups_);
+    auto saved_loop_eh = std::move(loop_eh_marks_);
+    auto saved_breaks = std::move(break_blocks_);
+    auto saved_conts = std::move(continue_blocks_);
+    eh_cleanups_.clear();
+    loop_eh_marks_.clear();
+    break_blocks_.clear();
+    continue_blocks_.clear();
     scopes_.emplace_back();
     function_scope_indices_.push_back(scopes_.size() - 1);
     bool saved_toplevel = top_level_;
@@ -10323,10 +10443,16 @@ void Gen::gen_operator_fn(const OperatorDeclStmt* od) {
         if (block_has_term(B->GetInsertBlock())) break;
         gen_stmt(st.get());
     }
-    if (!block_has_term(B->GetInsertBlock()))
+    if (!block_has_term(B->GetInsertBlock())) {
+        emit_frame_pop();
         B->CreateRet(llvm::Constant::getNullValue(llvm_type(ret)));
+    }
     scopes_.pop_back();
     function_scope_indices_.pop_back();
+    eh_cleanups_ = std::move(saved_eh);
+    loop_eh_marks_ = std::move(saved_loop_eh);
+    break_blocks_ = std::move(saved_breaks);
+    continue_blocks_ = std::move(saved_conts);
     cur_sp_ = saved_sp;
     dbg_line_ = saved_dbg_line;
     top_level_ = saved_toplevel;
@@ -10454,6 +10580,11 @@ std::string Gen::run(llvm::Module& mod) {
         "vor_set_args", B->getVoidTy(), {B->getInt32Ty(), B->getPtrTy()}));
     B->CreateCall(setArgsFn, {mainF->getArg(0), mainF->getArg(1)});
 
+    // 把脚本源文件路径交给运行时（运行期未捕获错误据此打印路径与源码行）
+    B->CreateCall(declare_runtime("vor_set_source_path", B->getVoidTy(),
+                                  {B->getPtrTy()}),
+                  {cstr(source_path_)});
+
     // 全局作用域
     top_level_ = true;
     scopes_.emplace_back();
@@ -10483,29 +10614,40 @@ std::string Gen::run(llvm::Module& mod) {
 }
 
 // ==================== build_vortex_exe：编译为 exe ====================
-static bool lex_parse(const std::string& src, std::string& err, Program& prog) {
+static bool lex_parse(const std::string& src, std::string& err, Program& prog,
+                      const std::string& path = "") {
+    auto src_lines = split_source_lines(src);
+    auto fmt_diags = [&](const std::vector<Diagnostic>& diags) {
+        std::string out;
+        for (const auto& d : diags)
+            out += format_diagnostic(path, d.line, d.col, d.message, src_lines);
+        return out;
+    };
     Lexer lex(src);
     auto toks = lex.tokenize();
-    if (!lex.errors().empty()) {
-        err = "[Lexer] " + lex.errors()[0];
+    if (!lex.diagnostics().empty()) {
+        err = fmt_diags(lex.diagnostics());
         return false;
     }
     Parser parser(std::move(toks));
+    std::unique_ptr<Program> p;
     try {
-        auto p = parser.parse_program();
-        if (!p) {
-            err = "[Parse] null program";
-            return false;
-        }
-        prog = std::move(*p);
-    } catch (const std::runtime_error& e) {
-        err = "[Parse] " + std::string(e.what());
+        p = parser.parse_program();
+    } catch (const std::runtime_error&) {
+        if (!parser.diagnostics().empty()) err = fmt_diags(parser.diagnostics());
+        else
+            err = "parse failed";
         return false;
     }
-    if (!parser.errors().empty()) {
-        err = "[Parse] " + parser.errors()[0];
+    if (!parser.diagnostics().empty()) {
+        err = fmt_diags(parser.diagnostics());
         return false;
     }
+    if (!p) {
+        err = "parse failed";
+        return false;
+    }
+    prog = std::move(*p);
     return true;
 }
 
@@ -10606,7 +10748,7 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     // 2. 生成 LLVM 模块
     llvm::LLVMContext ctx;
     auto mod = std::make_unique<llvm::Module>("vortex", ctx);
-    cg::Gen gen(prog, cfg);
+    cg::Gen gen(prog, cfg, source_path);
     try {
         err = gen.run(*mod);
     } catch (const std::exception& e) {

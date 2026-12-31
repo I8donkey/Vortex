@@ -12,12 +12,12 @@
 #         .expected file content (CRLF-insensitive, trailing-newline-insensitive).
 #         Recommended way to add new test cases: drop a Foo.vt + Foo.expected pair.
 #     * If tests/<name>.err.expected exists -> ERROR test.
-#         The interpreter must exit non-zero (1..127, i.e. not a crash) and its
-#         stderr, with the tests directory stripped and CRLF normalized, must
-#         equal the .err.expected content. Covers the unified diagnostic format
-#         (file:line:col: error: msg + caret + "at fn (file:line)" frames).
-#         Error tests are interpreter-side only until vtcc carries source
-#         coordinates (ROADMAP 1.3).
+#         Interpreter, vtcc and vtcc (--debug) must all exit non-zero (1..127,
+#         matching exit code) and their stderr, with the tests directory stripped
+#         and CRLF normalized, must equal the .err.expected content. Runtime error
+#         cases are compared on the compiled executables; frontend lex/parse error
+#         cases are compared on the compiler's stderr (ROADMAP 1.3). With
+#         -InterpOnly only the interpreter is checked.
 #     * Else -> GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
 #   The full suite runs by default (no whitelist gate). -All is kept only for
 #   backwards compatibility with existing command lines.
@@ -61,7 +61,7 @@ if ($Help) {
     Write-Host "  - correctness:  tests/<name>.vt + tests/<name>.expected"
     Write-Host "                  -> assert interp stdout == expected, exit 0."
     Write-Host "  - error:        tests/<name>.vt + tests/<name>.err.expected"
-    Write-Host "                  -> assert interp exits non-zero and stderr == expected."
+    Write-Host "                  -> assert interp, compiler and compiler (--debug) all fail with matching stderr."
     Write-Host "  - golden:       interp, compiler, compiler (--debug) must agree.`n"
     Write-Host "Options:"
     Write-Host "  -j, -MaxConcurrency <num>   Parallel workers (default: 8)"
@@ -316,9 +316,11 @@ foreach ($t in $tests) {
             }
 
             # ---------------- ERROR test -------------------
-            # <name>.err.expected: interpreter must fail (exit 1..127) and print
-            # the expected diagnostic on stderr. Paths are normalized relative to
-            # the tests directory so the expectation is machine independent.
+            # <name>.err.expected: interpreter, vtcc and vtcc --debug must fail
+            # with matching exit codes (1..127, non-crash) and stderr equal to the
+            # expected text. Runtime errors are checked on the compiled binaries;
+            # lex/parse errors fail during compilation and are checked on the
+            # compiler's stderr. Paths are normalized relative to the tests dir.
             $errExpPath = Join-Path $workDir "$testName.err.expected"
             if (Test-Path $errExpPath) {
                 $gi = Run2Job $interpBin "`"$vtPath`"" $workDir $timeoutSec
@@ -343,7 +345,63 @@ foreach ($t in $tests) {
                 $expectedErr = & $norm ([System.IO.File]::ReadAllText($errExpPath))
                 $actualErr   = & $norm $gErr
                 # 1..127：非零且不是被信号杀掉的崩溃（崩溃通常 >= 128）
-                $ok = ($gCode -gt 0) -and ($gCode -lt 128) -and ($actualErr -eq $expectedErr)
+                $interpOk = ($gCode -gt 0) -and ($gCode -lt 128) -and ($actualErr -eq $expectedErr)
+                if ($interpOnly -or -not $interpOk) {
+                    return [PSCustomObject]@{
+                        TestName = $testName
+                        Status   = if ($interpOk) { "ok" } else { "error_mismatch" }
+                        IsExpected = $true
+                        InterpCode = $gCode
+                        InterpOut  = $gOut
+                        InterpErr  = $gErr
+                        ExpectedContent = $expectedErr
+                        ActualContent   = $actualErr
+                        CcCode = $null; CcErr = $null
+                        DbgCode = $null; DbgErr = $null
+                        InterpCmd  = $interpCmd
+                    }
+                }
+
+                $checkCompiled = {
+                    param($buildCmd, $exePath)
+                    Remove-Item $exePath -ErrorAction SilentlyContinue
+                    $cr = Run2Job $ccBin $buildCmd $workDir $timeoutSec
+                    if ($cr[0] -lt 0) {
+                        Remove-Item $exePath -ErrorAction SilentlyContinue
+                        return [PSCustomObject]@{ Ok = $false; Timeout = $true; Code = -1; Err = $cr[2] }
+                    }
+                    if ($cr[0] -ne 0) {
+                        # 前端词法/语法错误：编译阶段失败，诊断须与解释器一致
+                        $cerr = & $norm $cr[2]
+                        $ok = ($cr[0] -eq $gCode) -and ($cr[0] -gt 0) -and ($cr[0] -lt 128) -and ($cerr -eq $expectedErr)
+                        Remove-Item $exePath -ErrorAction SilentlyContinue
+                        return [PSCustomObject]@{ Ok = $ok; Timeout = $false; Code = $cr[0]; Err = $cr[2] }
+                    }
+                    $rr = Run2Job $exePath "" $workDir $timeoutSec
+                    Remove-Item $exePath -ErrorAction SilentlyContinue
+                    if ($rr[0] -lt 0) {
+                        return [PSCustomObject]@{ Ok = $false; Timeout = $true; Code = -1; Err = $rr[2] }
+                    }
+                    $rerr = & $norm $rr[2]
+                    $ok = ($rr[0] -eq $gCode) -and ($rr[0] -gt 0) -and ($rr[0] -lt 128) -and ($rerr -eq $expectedErr)
+                    return [PSCustomObject]@{ Ok = $ok; Timeout = $false; Code = $rr[0]; Err = $rr[2] }
+                }
+
+                $ccRes  = & $checkCompiled $ccBuildCmd $outCcExe
+                $dbgRes = & $checkCompiled $ccBuildDbgCmd $outDbgExe
+                Remove-Item $outCcExe, $outDbgExe -ErrorAction SilentlyContinue
+
+                if ($ccRes.Timeout -or $dbgRes.Timeout) {
+                    return [PSCustomObject]@{
+                        TestName = $testName; Status = "timeout"; IsExpected = $true
+                        InterpCode = $gCode; InterpOut = $gOut; InterpErr = $gErr
+                        CcCode = $ccRes.Code; CcOut = $null; CcErr = $ccRes.Err
+                        DbgMismatch = $null; CcCompileLog = $ccRes.Err
+                        InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd; CcRunCmd = "`"$outCcExe`""
+                        DbgCompileCmd = $ccBuildDbgCmd; DbgRunCmd = "`"$outDbgExe`""
+                    }
+                }
+                $ok = $interpOk -and $ccRes.Ok -and $dbgRes.Ok
                 return [PSCustomObject]@{
                     TestName = $testName
                     Status   = if ($ok) { "ok" } else { "error_mismatch" }
@@ -353,6 +411,8 @@ foreach ($t in $tests) {
                     InterpErr  = $gErr
                     ExpectedContent = $expectedErr
                     ActualContent   = $actualErr
+                    CcCode = $ccRes.Code; CcErr = $ccRes.Err
+                    DbgCode = $dbgRes.Code; DbgErr = $dbgRes.Err
                     InterpCmd  = $interpCmd
                 }
             }
@@ -549,9 +609,17 @@ while ($jobList.Count -gt 0) {
                         Write-Host ("  Exit code: " + $res.InterpCode + " (expected 1..127)")
                         Write-Host "  --- expected (tests\$testName.err.expected) ---"
                         Write-Host $res.ExpectedContent
-                        Write-Host "  --- actual (stderr) ---"
+                        Write-Host "  --- interp stderr ---"
                         Write-Host $res.ActualContent
-                        if ($res.InterpOut) { Write-Host "  --- stdout ---"; Write-Host $res.InterpOut }
+                        if ($null -ne $res.CcErr) {
+                            Write-Host ("  --- cc stderr (exit " + $res.CcCode + ") ---")
+                            Write-Host $res.CcErr
+                        }
+                        if ($null -ne $res.DbgErr) {
+                            Write-Host ("  --- cc --debug stderr (exit " + $res.DbgCode + ") ---")
+                            Write-Host $res.DbgErr
+                        }
+                        if ($res.InterpOut) { Write-Host "  --- interp stdout ---"; Write-Host $res.InterpOut }
                     }
                     "mismatch" {
                         Write-Host ("  dbgMismatch = " + $res.DbgMismatch)

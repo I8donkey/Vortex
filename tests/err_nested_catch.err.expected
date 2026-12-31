@@ -1,0 +1,5 @@
+err_nested_catch.vt:3:5: error: Cannot convert 'deep-err' to int
+  |     int x = int("deep-err");
+  |     ^
+  at inner (err_nested_catch.vt:9)
+  at outer (err_nested_catch.vt:16)

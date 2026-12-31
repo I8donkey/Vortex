@@ -105,12 +105,27 @@ void vor_ex_pop(void);
 #if defined(_MSC_VER)
 void __declspec(noreturn) vor_throw_str(VStr* msg);
 void __declspec(noreturn) vor_throw_typed(VStr* type, VStr* msg);
+void __declspec(noreturn) vor_rethrow(void);
+void __declspec(noreturn) vor_ex_rethrow_guard(void* guard);
 #else
 void __attribute__((noreturn)) vor_throw_str(VStr* msg);
 void __attribute__((noreturn)) vor_throw_typed(VStr* type, VStr* msg);
+void __attribute__((noreturn)) vor_rethrow(void);
+void __attribute__((noreturn)) vor_ex_rethrow_guard(void* guard);
 #endif
 VStr* vor_ex_caught(void);
 VStr* vor_ex_type(void);  // 被捕获异常的类型名（无则 "Error"）
+// 源码路径与语句级源码坐标（阶段 1.3：运行期诊断 file:line:col + caret）
+void vor_set_source_path(const char* path);
+void vor_set_loc(long long line, long long col);
+long long vor_last_line(void);
+// 用户函数调用栈（CodeGen 在函数入口/出口发射 push/pop）
+void vor_frame_push(const char* name, long long call_line);
+void vor_frame_pop(void);
+// catch 现场保护：begin 保存上一层异常上下文并激活本次捕获的异常，
+// end 恢复上下文并释放帧；rethrow_guard 按原始类型/坐标/调用栈重抛捕获异常。
+void* vor_ex_begin_catch(void);
+void vor_ex_end_catch(void* guard);
 // 低层 setjmp/longjmp（runtime 内自实现，Win64）
 int vor_ex_setjmp(void* jb);
 void vor_ex_longjmp(void* jb, int val);
