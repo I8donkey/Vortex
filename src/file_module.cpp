@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include "interpreter.h"
+#include "stdlib_register.h"
 #include "value.h"
 
 namespace vortex {
@@ -19,37 +20,8 @@ namespace fs = std::filesystem;
 
 void register_file_module(
     std::unordered_map<std::string, ValuePtr>& std_modules) {
-    auto mod = Value::make_module();
-    auto& u = *mod->module_rep;
-
-    auto mk_fn = [](const std::string& mname, const std::string& name,
-                    size_t min_a, size_t max_a,
-                    std::function<ValuePtr(const ValueVec&)> fn) {
-        auto fv = std::make_shared<FunctionValue>();
-        fv->name = name;
-        fv->is_builtin = true;
-        fv->builtin_fn = [mname, name, min_a, max_a, fn](
-                             const ValueVec& args, Environment&) -> ValuePtr {
-            if (args.size() < min_a ||
-                (max_a != (size_t)-1 && args.size() > max_a))
-                throw RuntimeError(mname + "." + name + " expects " +
-                                   std::to_string(min_a) + "~" +
-                                   std::to_string(max_a) + " args, got " +
-                                   std::to_string(args.size()));
-            return fn(args);
-        };
-        auto v = Value::make_none();
-        v->type = ValueType::Function;
-        v->fn_rep = fv;
-        return v;
-    };
-
-    auto add = [&](const std::string& n, size_t a0, size_t a1,
-                   std::function<ValuePtr(const ValueVec&)> f) {
-        u[n] = mk_fn("file", n, a0, a1, std::move(f));
-    };
-
-    add("read", 1, 1, [&](const ValueVec& a) {
+    StdModuleBuilder b("file", std_modules);
+    b.impl("file.read", [](const ValueVec& a) {
         std::string p = a[0]->to_string();
         std::ifstream f(p, std::ios::binary);
         if (!f) throw RuntimeError("file.read: cannot open file");
@@ -57,9 +29,8 @@ void register_file_module(
         oss << f.rdbuf();
         return Value::make_str(oss.str());
     });
-
     // readlines(path)：把文件按换行拆成字符串列表
-    add("readlines", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.readlines", [](const ValueVec& a) {
         std::string p = a[0]->to_string();
         std::ifstream f(p, std::ios::binary);
         if (!f) throw RuntimeError("file.readlines: cannot open file");
@@ -82,65 +53,54 @@ void register_file_module(
         }
         return r;
     });
-
-    add("write", 2, 2, [&](const ValueVec& a) {
+    b.impl("file.write", [](const ValueVec& a) {
         std::ofstream f(a[0]->to_string(), std::ios::binary | std::ios::trunc);
         if (!f) throw RuntimeError("file.write: cannot open file");
         f << a[1]->to_string();
         return Value::make_none();
     });
-
-    add("append", 2, 2, [&](const ValueVec& a) {
+    b.impl("file.append", [](const ValueVec& a) {
         std::ofstream f(a[0]->to_string(), std::ios::binary | std::ios::app);
         if (!f) throw RuntimeError("file.append: cannot open file");
         f << a[1]->to_string();
         return Value::make_none();
     });
-
-    add("exists", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.exists", [](const ValueVec& a) {
         std::error_code ec;
         return Value::make_bool(fs::exists(a[0]->to_string(), ec));
     });
-
-    add("remove", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.remove", [](const ValueVec& a) {
         std::error_code ec;
         return Value::make_bool(fs::remove(a[0]->to_string(), ec));
     });
-
-    add("rename", 2, 2, [&](const ValueVec& a) {
+    b.impl("file.rename", [](const ValueVec& a) {
         std::error_code ec;
         fs::rename(a[0]->to_string(), a[1]->to_string(), ec);
         return Value::make_bool(!ec);
     });
-
-    add("size", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.size", [](const ValueVec& a) {
         std::error_code ec;
         auto sz = fs::file_size(a[0]->to_string(), ec);
         return Value::make_int(ec ? -1 : (long long)sz);
     });
-
-    add("isdir", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.isdir", [](const ValueVec& a) {
         std::error_code ec;
         return Value::make_bool(fs::is_directory(a[0]->to_string(), ec));
     });
-
-    add("isfile", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.isfile", [](const ValueVec& a) {
         std::error_code ec;
         return Value::make_bool(fs::is_regular_file(a[0]->to_string(), ec));
     });
-
-    add("mkdir", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.mkdir", [](const ValueVec& a) {
         std::error_code ec;
         fs::create_directories(a[0]->to_string(), ec);
         return Value::make_bool(!ec);
     });
-
-    add("rmdir", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.rmdir", [](const ValueVec& a) {
         std::error_code ec;
         return Value::make_bool(fs::remove_all(a[0]->to_string(), ec) > 0);
     });
-
-    add("listdir", 1, 1, [&](const ValueVec& a) {
+    b.impl("file.listdir", [](const ValueVec& a) {
         auto r = Value::make_list();
         std::error_code ec;
         std::vector<std::string> names;
@@ -153,8 +113,7 @@ void register_file_module(
         for (auto& n : names) r->list_rep->push_back(Value::make_str(n));
         return r;
     });
-
-    std_modules["file"] = mod;
+    b.finish();
 }
 
 }  // namespace vortex
