@@ -4541,25 +4541,7 @@ LVal Gen::gen_call(const CallExpr* c) {
             return {VType::Str, r};
         }
     }
-    // ---- 扩展模块转发：net.（url_encode/decode + http_get/post） ----
-    if (fname == "net.url_encode") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_net_url_encode", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "net.url_decode") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_net_url_decode", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "net.http_get") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_net_http_get", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
+    // ---- 扩展模块转发：net.http_post（Custom：2~3 参忽略多余实参） ----
     if (fname == "net.http_post") {
         llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
         llvm::Value* b = val_to_str(gen_expr(c->args[1].get()));
