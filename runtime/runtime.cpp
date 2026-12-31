@@ -523,8 +523,11 @@ VBin* vor_bin_concat(VBin* a, VBin* b) {
 }
 
 // ========== 异常：setjmp/longjmp (P3 try/catch) ==========
-// UCRT 不导出普通 `setjmp`（它是 SEH 内建），故自行提供 Win64 低层
-// setjmp/longjmp（naked asm），避免任何 DLL 入口依赖。
+// vor_ex_setjmp/vor_ex_longjmp 必须保存*调用方*帧（代码生成函数的帧），不能用
+// C 库 setjmp 包一层：包装函数返回后其栈帧即失效，longjmp 回去属 UB。
+// 因此各架构都提供自实现版本：
+//   * Win64：UCRT 不导出普通 `setjmp`（它是 SEH 内建），asm 版同时避免 DLL 入口依赖；
+//   * x86_64 SysV（Linux/BSD/macOS）与 AArch64：保存 callee-saved + 返回地址。
 struct RT_ExFrame {
     void* jb;
     char msg[512];
@@ -576,7 +579,117 @@ __asm__(
     ".intel_syntax noprefix\n\t"
     ".att_syntax prefix\n\t");
 #endif  // VORTEX_RT_EXJMP_ASM
-#else   // !(_WIN32 && x86_64) — 用标准 setjmp/longjmp 提供同一 ABI
+#elif defined(__x86_64__)
+// SysV x86_64（Linux/BSD/macOS）：同样自实现，语义与 Win64 版一致。
+// 关键点：不能用 C 库 setjmp 包一层 —— vor_ex_setjmp 返回后它自己的栈帧就失效了，
+// 之后 longjmp 回到该帧是 UB（glibc 会因帧指针/栈校验失败而崩溃）。这里保存的是
+// *调用方*帧的 callee-saved 寄存器 + 返回地址，longjmp 直接回到调用点。
+#ifdef __APPLE__
+#define VOR_EX_SYM(n) "_" n
+#else
+#define VOR_EX_SYM(n) n
+#endif
+#ifndef VOREX_ASM
+#define VOREX_ASM
+__asm__(
+    ".text\n\t"
+    ".p2align 4\n\t"
+    ".globl " VOR_EX_SYM("vor_ex_setjmp") "\n\t"
+#ifndef __APPLE__
+    ".type " VOR_EX_SYM("vor_ex_setjmp") ",@function\n\t"
+#endif
+    VOR_EX_SYM("vor_ex_setjmp") ":\n\t"
+    "  movq %rdi, %rax\n\t"  // jb
+    "  movq %rbx, 0(%rax)\n\t"
+    "  movq %rbp, 8(%rax)\n\t"
+    "  movq %r12, 16(%rax)\n\t"
+    "  movq %r13, 24(%rax)\n\t"
+    "  movq %r14, 32(%rax)\n\t"
+    "  movq %r15, 40(%rax)\n\t"
+    "  movq %rsp, 48(%rax)\n\t"  // 调用点 SP(含返回地址槽)
+    "  movq (%rsp), %rdx\n\t"
+    "  movq %rdx, 56(%rax)\n\t"  // 返回地址
+    "  xorl %eax, %eax\n\t"      // 首次返回 0
+    "  ret\n\t"
+#ifndef __APPLE__
+    ".size " VOR_EX_SYM("vor_ex_setjmp") ", .-" VOR_EX_SYM("vor_ex_setjmp") "\n\t"
+#endif
+    ".globl " VOR_EX_SYM("vor_ex_longjmp") "\n\t"
+#ifndef __APPLE__
+    ".type " VOR_EX_SYM("vor_ex_longjmp") ",@function\n\t"
+#endif
+    VOR_EX_SYM("vor_ex_longjmp") ":\n\t"
+    "  movq %rdi, %rax\n\t"  // jb
+    "  movq 0(%rax), %rbx\n\t"
+    "  movq 8(%rax), %rbp\n\t"
+    "  movq 16(%rax), %r12\n\t"
+    "  movq 24(%rax), %r13\n\t"
+    "  movq 32(%rax), %r14\n\t"
+    "  movq 40(%rax), %r15\n\t"
+    "  movq 48(%rax), %rsp\n\t"
+    "  movq 56(%rax), %rcx\n\t"  // 返回地址
+    "  movq %rcx, (%rsp)\n\t"
+    "  movl %esi, %eax\n\t"  // 返回值 = val
+    "  ret\n\t"
+#ifndef __APPLE__
+    ".size " VOR_EX_SYM("vor_ex_longjmp") ", .-" VOR_EX_SYM("vor_ex_longjmp") "\n\t"
+#endif
+);
+#endif  // VOREX_ASM
+#elif defined(__aarch64__)
+// AArch64（含 Apple Silicon）：保存调用方 callee-saved (x19-x28, fp, lr) + sp，
+// longjmp 恢复后直接 ret 到调用点。
+#ifdef __APPLE__
+#define VOR_EX_SYM(n) "_" n
+#else
+#define VOR_EX_SYM(n) n
+#endif
+#ifndef VOREX_ASM
+#define VOREX_ASM
+__asm__(
+    ".text\n\t"
+    ".p2align 2\n\t"
+    ".globl " VOR_EX_SYM("vor_ex_setjmp") "\n\t"
+#ifndef __APPLE__
+    ".type " VOR_EX_SYM("vor_ex_setjmp") ",@function\n\t"
+#endif
+    VOR_EX_SYM("vor_ex_setjmp") ":\n\t"
+    "  stp x19, x20, [x0, #0]\n\t"
+    "  stp x21, x22, [x0, #16]\n\t"
+    "  stp x23, x24, [x0, #32]\n\t"
+    "  stp x25, x26, [x0, #48]\n\t"
+    "  stp x27, x28, [x0, #64]\n\t"
+    "  stp x29, x30, [x0, #80]\n\t"  // fp + 返回地址(lr)
+    "  mov x9, sp\n\t"
+    "  str x9, [x0, #96]\n\t"
+    "  mov w0, #0\n\t"
+    "  ret\n\t"
+#ifndef __APPLE__
+    ".size " VOR_EX_SYM("vor_ex_setjmp") ", .-" VOR_EX_SYM("vor_ex_setjmp") "\n\t"
+#endif
+    ".globl " VOR_EX_SYM("vor_ex_longjmp") "\n\t"
+#ifndef __APPLE__
+    ".type " VOR_EX_SYM("vor_ex_longjmp") ",@function\n\t"
+#endif
+    VOR_EX_SYM("vor_ex_longjmp") ":\n\t"
+    "  ldp x19, x20, [x0, #0]\n\t"
+    "  ldp x21, x22, [x0, #16]\n\t"
+    "  ldp x23, x24, [x0, #32]\n\t"
+    "  ldp x25, x26, [x0, #48]\n\t"
+    "  ldp x27, x28, [x0, #64]\n\t"
+    "  ldp x29, x30, [x0, #80]\n\t"
+    "  ldr x9, [x0, #96]\n\t"
+    "  mov sp, x9\n\t"
+    "  mov w0, w1\n\t"  // 返回值 = val
+    "  ret\n\t"
+#ifndef __APPLE__
+    ".size " VOR_EX_SYM("vor_ex_longjmp") ", .-" VOR_EX_SYM("vor_ex_longjmp") "\n\t"
+#endif
+);
+#endif  // VOREX_ASM
+#else
+// 其余架构无自实现版本：退回 C 库 setjmp/longjmp（语义上仍是跨帧 longjmp，
+// 仅作为最后兜底；Win64/x86_64-SysV/AArch64 均不走这条路径）。
 #include <csetjmp>
 extern "C" int vor_ex_setjmp(void* jb) {
     return ::setjmp(*reinterpret_cast<std::jmp_buf*>(jb));
@@ -584,7 +697,7 @@ extern "C" int vor_ex_setjmp(void* jb) {
 extern "C" void vor_ex_longjmp(void* jb, int val) {
     ::longjmp(*reinterpret_cast<std::jmp_buf*>(jb), val);
 }
-#endif  // _WIN32 && __x86_64__
+#endif  // _WIN32 && __x86_64__ / __x86_64__ / __aarch64__
 
 void vor_ex_push(void* jb) {
     RT_ExFrame* f = (RT_ExFrame*)xmalloc(sizeof(RT_ExFrame));
