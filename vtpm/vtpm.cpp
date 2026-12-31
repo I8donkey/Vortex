@@ -151,19 +151,42 @@ static std::string run_capture(const std::string& cmd) {
 }
 
 #ifdef _WIN32
+// 探测 objdump：优先 $VORTEX_GCC_DIR，其次 PATH（where 查找首个命中），
+// 最后回退到裸命令名由 cmd 按 PATH 解析。
+static std::string resolve_objdump() {
+    if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
+        std::string dir(gp);
+        for (const char* sep : {"/", "\\"}) {
+            for (const char* rel : {"bin/objdump.exe", "objdump.exe"}) {
+                std::string cand = dir + sep + rel;
+                if (file_exists(cand)) return cand;
+            }
+        }
+    }
+    std::string found = run_capture("where objdump.exe 2>NUL");
+    std::istringstream iss(found);
+    std::string line;
+    while (std::getline(iss, line)) {
+        size_t a = line.find_first_not_of(" \t\r\n");
+        size_t b = line.find_last_not_of(" \t\r\n");
+        if (a == std::string::npos) continue;
+        std::string path = line.substr(a, b - a + 1);
+        if (file_exists(path)) return path;
+    }
+    return "objdump.exe";
+}
+
 // 用 objdump -p 读取 PE 导入的 DLL 名列表
 static std::vector<std::string> scan_pe_imports(const std::string& file) {
     std::vector<std::string> names;
-    std::string tools = "D:/gcc/bin";
-    if (const char* gp = std::getenv("VORTEX_GCC_DIR"))
-        tools = std::string(gp) + "/bin";
     // 归一化为绝对路径（objdump 对 "./" 前缀的路径会报错）
     std::error_code ec;
     std::string abs =
         std::filesystem::absolute(file, ec).lexically_normal().string();
     if (ec) abs = file;
+    std::string objdump = resolve_objdump();
     std::string text =
-        run_capture("\"" + tools + "/objdump.exe\" -p \"" + abs + "\"");
+        run_capture("\"" + objdump + "\" -p \"" + abs + "\"");
     std::istringstream iss(text);
     std::string line;
     while (std::getline(iss, line)) {
