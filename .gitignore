@@ -24,6 +24,7 @@ cmake/
 .cmake/
 build.ninja
 cmake_install.cmake
+compile_commands.json
 
 # LLVM 原生编译后端依赖（自编译，体积巨大）
 .vortex-deps/
@@ -65,6 +66,7 @@ vscode-vortex/*.vsix
 # 本地构建/验证日志与临时目录
 /build-*.log
 /test-*.log
+/aqtinstall.log
 /.github/scripts/__pycache__/
 
 # 手动下载的 CI 发布产物

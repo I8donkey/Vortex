@@ -19,8 +19,11 @@
 #         cases are compared on the compiler's stderr (ROADMAP 1.3). With
 #         -InterpOnly only the interpreter is checked.
 #     * Else -> GOLDEN test: interpreter vs compiler vs compiler(-debug) must agree.
-#   The full suite runs by default (no whitelist gate). -All is kept only for
-#   backwards compatibility with existing command lines.
+#   The full suite runs by default: every discovered .vt is executed, and outside
+#   -InterpOnly correctness tests are compiled with vtcc and vtcc --debug too,
+#   so all three ends are compared (the .expected file stays the interpreter's
+#   independent oracle). -All is kept only for backwards compatibility with
+#   existing command lines.
 #
 # Timeout: every single run/compile step is killed after -TimeoutSec seconds
 #          (default 20) and reported as "run time exceeded", so a hanging test
@@ -124,42 +127,6 @@ if ($InterpOnly) {
     exit 1
 }
 
-# Default golden whitelist (backwards compatible with the original suite).
-$whitelist = @(
-  "test_cast", "test_p1", "test_p1_full", "test_p2",
-  "test_p3_ref", "test_p3_try", "test_p3_closure",
-  "test_p4_b", "test_p4_mod", "test_p4_log", "test_p4_time",
-  "test_p4_thread", "test_p4_channel_pool",
-  "test_modules_r3d_g2d",
-  "test_file", "test_zip", "test_xml", "test_html", "test_sql",
-  "test_os", "test_regex", "test_json", "test_base64",
-  "test_datetime", "test_csv", "test_hash", "test_str", "test_net",
-  "test_math", "test_random", "test_sys", "test_stringlist",
-  "test_class", "test_class_inherit", "test_operator", "test_operator_forms_cc",
-  "test_compound_assign", "test_control_expr", "test_auto", "test_type", "test_raise",
-  "test_extfloat", "test_ffi", "test_mathpow", "test_mod_str_cc",
-  "test_ref_addr_cc", "test_numeric_assign_cc", "test_truthiness_cc",
-  "test_thread_cas_cc", "test_try_recv_cc", "test_default_args_cc",
-  "test_const_cc", "test_lambda_return_cc", "test_named_args_cc",
-  "test_varargs_cc", "test_del_cc", "test_global_cc", "test_global_import_cc",
-  "test_list_methods_cc", "test_range_char_cc", "test_dict_methods_cc",
-  "test_format_cc", "test_stack_queue_cc", "test_set_ops_cc",
-  "test_undset_cc",
-  "test_uint_cc",
-  "test_bin_cc",
-  "test_list_str_extra_cc",
-  "test_json_roundtrip_cc",
-  "test_composite_cc",
-  "test_spec_methods_cc",
-  "test_spec_forms_cc",
-  "test_bounds_errors_cc",
-  "test_composite_fn_cc",
-  # Existing golden tests whose programs should also compile identically.
-  "test_func", "test_class", "test_class_inherit", "test_dict", "test_comp",
-  "test_match", "test_operator", "test_refvar", "test_assert", "test_basic",
-  "test_mathmod", "test_div", "test_a", "test_b", "test_c"
-)
-
 $ccExe  = Join-Path $testsDir "_cc_{0}.exe"
 $dbgExe = Join-Path $testsDir "_cc_dbg_{0}.exe"
 
@@ -171,11 +138,11 @@ $discovered = @(
 )
 
 $tests   = @()   # tests that will actually run
-$skipped = @()   # *.vt present but not verified (no .expected, not whitelisted, no -All)
+$skipped = @()   # *.vt excluded via -Skip (counted as skipped in the JUnit report)
 $skipSet = @{}
 foreach ($s in $Skip) { if ($s) { $skipSet[$s] = $true } }
 foreach ($n in $discovered) {
-    if ($skipSet.ContainsKey($n)) { continue }
+    if ($skipSet.ContainsKey($n)) { $skipped += $n; continue }
     $tests += $n
 }
 $tests = @($tests | Sort-Object -Unique)
@@ -200,7 +167,7 @@ foreach ($t in $tests) {
 
     $jobObj = Start-Job -ScriptBlock {
         param($testName, $vtPath, $ccBin, $interpBin, $outCcExe, $outDbgExe,
-              $workDir, $timeoutSec, $interpOnly, $retries, $compileExpected)
+              $workDir, $timeoutSec, $interpOnly, $retries)
         $ErrorActionPreference = "Stop"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
@@ -265,12 +232,17 @@ foreach ($t in $tests) {
                         DbgCompileCmd = $null; DbgRunCmd = $null
                     }
                 }
-                if ($compileExpected -and -not $interpOnly) {
-                    # Also verify that this golden program compiles and that
-                    # native output matches the interpreter. The .expected
-                    # file remains the interpreter's independent oracle.
+                if (-not $interpOnly) {
+                    # Stage 0: correctness tests take the same three-way golden
+                    # check as the golden tests (interp vs vtcc vs vtcc --debug).
+                    # The .expected file remains the interpreter's oracle.
                     $cresExp = Run2Job $ccBin $ccBuildCmd $workDir $timeoutSec
+                    if ($cresExp[0] -lt 0) {
+                        Remove-Item $outCcExe -ErrorAction SilentlyContinue
+                        return & $mkStatus $testName "timeout" $gCode $gOut $gErr
+                    }
                     if ($cresExp[0] -ne 0) {
+                        Remove-Item $outCcExe -ErrorAction SilentlyContinue
                         return [PSCustomObject]@{
                             TestName = $testName; Status = "cc_compile_fail"
                             IsExpected = $true; InterpCode = $gCode
@@ -284,7 +256,11 @@ foreach ($t in $tests) {
                         }
                     }
                     $ciExp = Run2Job $outCcExe "" $workDir $timeoutSec
-                    if ($ciExp[0] -ne 0 -or $ciExp[1] -ne $gOut -or
+                    Remove-Item $outCcExe -ErrorAction SilentlyContinue
+                    if ($ciExp[0] -lt 0) {
+                        return & $mkStatus $testName "timeout" $gCode $gOut $gErr
+                    }
+                    if ($ciExp[0] -ne $gCode -or $ciExp[1] -ne $gOut -or
                         $ciExp[2] -ne $gErr) {
                         return [PSCustomObject]@{
                             TestName = $testName; Status = "cc_output_mismatch"
@@ -296,6 +272,46 @@ foreach ($t in $tests) {
                             InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
                             CcRunCmd = "`"$outCcExe`""
                             DbgCompileCmd = $null; DbgRunCmd = $null
+                        }
+                    }
+
+                    $dresExp = Run2Job $ccBin $ccBuildDbgCmd $workDir $timeoutSec
+                    if ($dresExp[0] -lt 0) {
+                        Remove-Item $outDbgExe -ErrorAction SilentlyContinue
+                        return & $mkStatus $testName "timeout" $gCode $gOut $gErr
+                    }
+                    if ($dresExp[0] -ne 0) {
+                        Remove-Item $outDbgExe -ErrorAction SilentlyContinue
+                        return [PSCustomObject]@{
+                            TestName = $testName; Status = "dbg_compile_fail"
+                            IsExpected = $true; InterpCode = $gCode
+                            InterpOut = $gOut; InterpErr = $gErr
+                            CcCode = $dresExp[0]; CcOut = $dresExp[1]
+                            CcErr = $dresExp[2]; DbgMismatch = $null
+                            CcCompileLog = $dresExp[2]
+                            InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
+                            CcRunCmd = "`"$outCcExe`""
+                            DbgCompileCmd = $ccBuildDbgCmd; DbgRunCmd = $null
+                        }
+                    }
+                    $diExp = Run2Job $outDbgExe "" $workDir $timeoutSec
+                    Remove-Item $outDbgExe -ErrorAction SilentlyContinue
+                    if ($diExp[0] -lt 0) {
+                        return & $mkStatus $testName "timeout" $gCode $gOut $gErr
+                    }
+                    if ($diExp[0] -ne $gCode -or $diExp[1] -ne $gOut -or
+                        $diExp[2] -ne $gErr) {
+                        return [PSCustomObject]@{
+                            TestName = $testName; Status = "dbg_output_mismatch"
+                            IsExpected = $true; InterpCode = $gCode
+                            InterpOut = $gOut; InterpErr = $gErr
+                            CcCode = $diExp[0]; CcOut = $diExp[1]
+                            CcErr = $diExp[2]; DbgMismatch = $true
+                            CcCompileLog = $null
+                            InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
+                            CcRunCmd = "`"$outCcExe`""
+                            DbgCompileCmd = $ccBuildDbgCmd
+                            DbgRunCmd = "`"$outDbgExe`""
                         }
                     }
                 }
@@ -538,7 +554,7 @@ foreach ($t in $tests) {
                 DbgCompileCmd = $null; DbgRunCmd = $null
             }
         }
-    } -ArgumentList $t,$vt,$cc,$interp,$cexe,$dexe,$testsDir,$TimeoutSec,$InterpOnly,$Retries,($whitelist -contains $t)
+    } -ArgumentList $t,$vt,$cc,$interp,$cexe,$dexe,$testsDir,$TimeoutSec,$InterpOnly,$Retries
 
     $jobs += $jobObj
 }
@@ -565,6 +581,9 @@ while ($jobList.Count -gt 0) {
                 "ok"                { "ok" }
                 "missing"           { "FAIL (missing test file)" }
                 "cc_compile_fail"   { "FAIL (compile error)" }
+                "dbg_compile_fail"  { "FAIL (vtcc --debug compile error)" }
+                "cc_output_mismatch"{ "FAIL (compiled output != interpreter)" }
+                "dbg_output_mismatch"{ "FAIL (vtcc --debug output != interpreter)" }
                 "mismatch"          { "FAIL (golden mismatch)" }
                 "expected_mismatch" { "FAIL (output != expected)" }
                 "error_mismatch"    { "FAIL (error diagnostics != expected)" }
@@ -590,6 +609,28 @@ while ($jobList.Count -gt 0) {
                 switch ($status) {
                     "missing" { Write-Host "  Test file not found: $testName.vt" }
                     "cc_compile_fail" { Write-Host "  Compiler output:"; Write-Host $res.CcCompileLog }
+                    "dbg_compile_fail" {
+                        Write-Host "  vtcc --debug compiler output:"
+                        Write-Host $res.CcCompileLog
+                    }
+                    "cc_output_mismatch" {
+                        Write-Host ("  Exit code: interp " + $res.InterpCode + " vs compiled " + $res.CcCode)
+                        Write-Host "  --- interp stdout ---"; Write-Host $res.InterpOut
+                        Write-Host "  --- compiled stdout ---"; Write-Host $res.CcOut
+                        if ($res.InterpErr -ne $res.CcErr) {
+                            Write-Host "  --- interp stderr ---"; Write-Host $res.InterpErr
+                            Write-Host "  --- compiled stderr ---"; Write-Host $res.CcErr
+                        }
+                    }
+                    "dbg_output_mismatch" {
+                        Write-Host ("  Exit code: interp " + $res.InterpCode + " vs vtcc --debug " + $res.CcCode)
+                        Write-Host "  --- interp stdout ---"; Write-Host $res.InterpOut
+                        Write-Host "  --- vtcc --debug stdout ---"; Write-Host $res.CcOut
+                        if ($res.InterpErr -ne $res.CcErr) {
+                            Write-Host "  --- interp stderr ---"; Write-Host $res.InterpErr
+                            Write-Host "  --- vtcc --debug stderr ---"; Write-Host $res.CcErr
+                        }
+                    }
                     "timeout" {
                         Write-Host ("  Step took longer than $TimeoutSec s and was killed.")
                         if ($res.InterpCmd) { Write-Host "  Command: $($res.InterpCmd)" }
@@ -672,9 +713,12 @@ if ($JUnit -ne "") {
     $wholeSec = 0.0
     foreach ($r in $results) { if ($null -ne $r.DurationMs) { $wholeSec += [double]$r.DurationMs / 1000.0 } }
     [void]$sb.AppendLine('<?xml version="1.0" encoding="UTF-8"?>')
-    [void]$sb.AppendLine(('<testsuites name="vortex" tests="{0}" failures="{1}" skipped="{2}" time="{3:F3}">' -f $total, $failCount, $skipped.Count, $wholeSec))
+    # tests = executed + skipped, i.e. every discovered .vt, so the report
+    # total always matches the "Discovered N .vt files." line above.
+    $junitTotal = $tests.Count + $skipped.Count
+    [void]$sb.AppendLine(('<testsuites name="vortex" tests="{0}" failures="{1}" skipped="{2}" time="{3:F3}">' -f $junitTotal, $failCount, $skipped.Count, $wholeSec))
     $suiteName = if ($InterpOnly) { "vortex-interpreter" } else { "vortex-golden" }
-    [void]$sb.AppendLine(('  <testsuite name="{0}" tests="{1}" failures="{2}" skipped="{3}" time="{4:F3}">' -f $suiteName, $total, $failCount, $skipped.Count, $wholeSec))
+    [void]$sb.AppendLine(('  <testsuite name="{0}" tests="{1}" failures="{2}" skipped="{3}" time="{4:F3}">' -f $suiteName, $junitTotal, $failCount, $skipped.Count, $wholeSec))
     foreach ($r in $results) {
         $nm = if ($r.TestName) { $r.TestName } else { "Unknown" }
         $st = if ($r.Status) { $r.Status } else { "job_error" }
@@ -684,6 +728,9 @@ if ($JUnit -ne "") {
             $msg = switch ($st) {
                 "missing"           { "missing test file" }
                 "cc_compile_fail"   { "compile error" }
+                "dbg_compile_fail"  { "vtcc --debug compile error" }
+                "cc_output_mismatch"{ "compiled output != interpreter" }
+                "dbg_output_mismatch"{ "vtcc --debug output != interpreter" }
                 "mismatch"          { "golden mismatch" }
                 "expected_mismatch" { "output != expected" }
                 "error_mismatch"    { "error diagnostics != expected" }
