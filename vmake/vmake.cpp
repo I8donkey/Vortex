@@ -1438,8 +1438,23 @@ struct Interp {
                     addRoot(p, false);
             }
 #ifdef _WIN32
-            const std::vector<std::string> prefixes = {
-                "C:/msys64/mingw64", "C:/msys64/usr", "D:/gcc"};
+            std::vector<std::string> prefixes = {"C:/msys64/mingw64",
+                                                 "C:/msys64/usr"};
+            // MinGW 安装前缀：优先 $VORTEX_GCC_DIR，其次 PATH 中 g++/gcc 所在根目录
+            if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
+                if (*gp) prefixes.push_back(gp);
+            }
+            for (const char* cc : {"g++", "gcc"}) {
+                for (const std::string& dir : pathEntries(std::getenv("PATH"))) {
+                    std::error_code ec;
+                    fs::path cand = fs::path(dir) / (std::string(cc) + ".exe");
+                    if (fs::is_regular_file(cand, ec)) {
+                        fs::path root = cand.parent_path().parent_path();
+                        if (!root.empty()) prefixes.push_back(root.string());
+                        break;
+                    }
+                }
+            }
 #else
             const std::vector<std::string> prefixes = {
                 "/usr", "/usr/local", "/opt/homebrew"};

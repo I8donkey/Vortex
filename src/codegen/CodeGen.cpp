@@ -10724,13 +10724,61 @@ static bool lex_parse(const std::string& src, std::string& err, Program& prog,
 
 }  // namespace cg
 
-// ==================== Lib-O3：DLL 导入库辅助 ====================
-// MinGW 工具目录（gendef/dlltool 所在）
-static std::string gcc_tools_dir() {
-    if (const char* gp = std::getenv("VORTEX_GCC_DIR"))
-        return std::string(gp) + "/bin";
-    return "D:/gcc/bin";
+// ==================== Lib-O3：外部库与工具链探测 ====================
+#if defined(_WIN32) || defined(VORTEX_LLD)
+// 在 PATH 中查找可执行文件（纯文件系统探测，不依赖 where/which 子进程）。
+// 找到返回规范化绝对路径，找不到返回空串。
+static std::string find_program_on_path(const std::string& name) {
+    namespace fs = std::filesystem;
+    const char* pv = std::getenv("PATH");
+    if (!pv || !*pv) return {};
+    std::error_code ec;
+    std::string pathEnv(pv);
+#ifdef _WIN32
+    const char sep = ';';
+    const std::vector<std::string> exts = {".exe", ".bat", ".cmd", ""};
+#else
+    const char sep = ':';
+    const std::vector<std::string> exts = {""};
+#endif
+    size_t pos = 0;
+    while (pos <= pathEnv.size()) {
+        size_t end = pathEnv.find(sep, pos);
+        std::string dir = pathEnv.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        if (!dir.empty()) {
+            for (const auto& ext : exts) {
+                fs::path cand = fs::path(dir) / (name + ext);
+                if (fs::is_regular_file(cand, ec)) {
+                    fs::path absP = fs::absolute(cand, ec);
+                    return (ec ? cand : absP).lexically_normal().string();
+                }
+            }
+        }
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    return {};
 }
+#endif
+
+#ifdef VORTEX_LLD
+// MinGW 根目录：优先 $VORTEX_GCC_DIR，其次 PATH 中 g++ 的安装前缀，最后编译期默认值
+static std::string resolve_gcc_root() {
+    namespace fs = std::filesystem;
+    if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
+        if (*gp) return gp;
+    }
+    std::string gpp = find_program_on_path("g++");
+    if (!gpp.empty())
+        return fs::path(gpp).parent_path().parent_path().string();
+#ifdef VORTEX_DEFAULT_GCC_DIR
+    return VORTEX_DEFAULT_GCC_DIR;
+#else
+    return {};
+#endif
+}
+#endif
 
 // 解析 extdef 的 from 库路径：绝对路径原样；相对路径先按"源文件目录"再按 CWD
 static std::string resolve_lib_path(const std::string& lib,
@@ -10745,6 +10793,27 @@ static std::string resolve_lib_path(const std::string& lib,
     }
     if (fs::exists(p, ec)) return p.string();
     return lib;
+}
+
+#ifdef _WIN32
+// MinGW 工具目录（gendef/dlltool 所在）：优先 $VORTEX_GCC_DIR（含其 bin/），
+// 其次探测 PATH 中 gendef/dlltool 所在目录；找不到返回空串（按裸命令名由 PATH 解析）。
+static std::string gcc_tools_dir() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
+        std::string root(gp);
+        for (const std::string& cand : {root + "/bin", root}) {
+            if (fs::is_regular_file(fs::path(cand) / "gendef.exe", ec) ||
+                fs::is_regular_file(fs::path(cand) / "dlltool.exe", ec))
+                return cand;
+        }
+    }
+    std::string g = find_program_on_path("gendef");
+    if (!g.empty()) return fs::path(g).parent_path().string();
+    std::string d = find_program_on_path("dlltool");
+    if (!d.empty()) return fs::path(d).parent_path().string();
+    return {};
 }
 
 // 为 DLL 生成 MinGW 导入库(.a)：gendef -> dlltool。返回 .a 路径（空=失败）
@@ -10768,17 +10837,21 @@ static std::string make_import_lib(const std::string& dllPath,
     const std::string defN = base + ".def";
     const std::string aFile = (tmp / ("lib" + base + ".a")).string();
     const std::string tools = gcc_tools_dir();
+    const std::string gendefExe =
+        tools.empty() ? "gendef.exe" : tools + "/gendef.exe";
+    const std::string dlltoolExe =
+        tools.empty() ? "dlltool.exe" : tools + "/dlltool.exe";
     const std::string dllAbs = fs::absolute(dllPath, ec).string();
 
-    std::string gen = "cd /d \"" + tmp.string() + "\" && \"" + tools +
-                      "/gendef.exe\" \"" + dllAbs + "\" >NUL 2>&1";
+    std::string gen = "cd /d \"" + tmp.string() + "\" && \"" + gendefExe +
+                      "\" \"" + dllAbs + "\" >NUL 2>&1";
     if (std::system(gen.c_str()) != 0) {
         err = "gendef failed for " + dllPath;
         return {};
     }
 
-    std::string mk = "cd /d \"" + tmp.string() + "\" && \"" + tools +
-                     "/dlltool.exe\" -d \"" + defN + "\" -l \"" + aFile +
+    std::string mk = "cd /d \"" + tmp.string() + "\" && \"" + dlltoolExe +
+                     "\" -d \"" + defN + "\" -l \"" + aFile +
                      "\" -D \"" + base + ".dll\" >NUL 2>&1";
     if (std::system(mk.c_str()) != 0) {
         err = "dlltool failed for " + dllPath;
@@ -10790,6 +10863,71 @@ static std::string make_import_lib(const std::string& dllPath,
     }
     return aFile;
 }
+#else
+// POSIX：链接一个 extdef / link_files 库，不依赖 gendef/dlltool。
+// - 本地存在的库文件：标准 lib<name>.so 走 -L<dir> -l<name>，版本化 .so / .dylib /
+//   .a / .o 直接链路径；.so/.dylib 所在目录写入 rpath 以便产物直接运行；
+// - 非路径形式的库名（如 "m"、"libz.so"）：转为 -l<name>。
+static bool posix_add_link_lib(const std::string& lib,
+                               const std::string& source_path,
+                               std::string& linkArgs,
+                               std::vector<std::string>& rpathDirs,
+                               std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const std::string resolved = resolve_lib_path(lib, source_path);
+    fs::path rp(resolved);
+    if (fs::exists(rp, ec)) {
+        fs::path absP = fs::absolute(rp, ec).lexically_normal();
+        if (ec) absP = rp;
+        const std::string fn = absP.filename().string();
+        const std::string dir = absP.parent_path().string();
+        const std::string ext = absP.extension().string();
+        const bool isShared = (ext == ".so" || ext == ".dylib" ||
+                               fn.find(".so.") != std::string::npos);
+        if (isShared) {
+            linkArgs += " -L\"" + dir + "\"";
+            // 标准 lib<name>.so 用 -l<name>；版本化或非标准命名直接给全路径（兼容 GNU ld 与 ld64）
+            if (ext == ".so" && fn.rfind("lib", 0) == 0 && fn.size() > 6) {
+                linkArgs += " -l" + fn.substr(3, fn.size() - 6);
+            } else {
+                linkArgs += " \"" + absP.string() + "\"";
+            }
+            if (std::find(rpathDirs.begin(), rpathDirs.end(), dir) ==
+                rpathDirs.end())
+                rpathDirs.push_back(dir);
+        } else {
+            linkArgs += " \"" + absP.string() + "\"";
+        }
+        return true;
+    }
+
+    const std::string libExt = fs::path(lib).extension().string();
+    const bool looksPath = lib.find('/') != std::string::npos ||
+                           lib.find('\\') != std::string::npos ||
+                           lib.find(".so") != std::string::npos ||
+                           libExt == ".dylib" || libExt == ".a";
+    if (looksPath) {
+        err = "library not found: " + resolved;
+        return false;
+    }
+    std::string name = lib;
+    if (name.rfind("-l", 0) == 0) name = name.substr(2);
+    if (name.rfind("lib", 0) == 0) name = name.substr(3);
+    if (name.size() > 3 && name.compare(name.size() - 3, 3, ".so") == 0)
+        name = name.substr(0, name.size() - 3);
+    else if (name.size() > 6 && name.compare(name.size() - 6, 6, ".dylib") == 0)
+        name = name.substr(0, name.size() - 6);
+    if (name.empty() || name.find_first_not_of(
+                           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-") !=
+                           std::string::npos) {
+        err = "invalid library name: " + lib;
+        return false;
+    }
+    linkArgs += " -l" + name;
+    return true;
+}
+#endif
 
 // 编译 .vt 源码 -> LLVM 模块 IR（text）；返回错误串
 std::string cg::compile_program(const Program& prog, std::string& ir_text,
@@ -10886,37 +11024,39 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     }
     out.close();
 
-    // 4b. 收集 extdef 依赖库（Lib-O3）：from "..." 指定的 DLL -> 生成 MinGW
-    // 导入库并加入链接
+    // 4b. 收集 extdef 依赖库（Lib-O3）：Windows 下 DLL 用 gendef/dlltool 生成导入库；
+    // POSIX 下直接链接本地 .so/.a 或 -L/-l，不依赖 gendef/dlltool。
     std::string extraArgs;
+    std::vector<std::string> rpathDirs;
     {
         std::set<std::string> seenLibs;
-        auto add_lib = [&](const std::string& lib, std::string& e2) -> bool {
+        std::string ierr;
+        auto add_lib = [&](const std::string& lib) -> bool {
             if (lib.empty() || !seenLibs.insert(lib).second) return true;
-            std::string ierr;
+#ifdef _WIN32
             std::string a =
                 make_import_lib(resolve_lib_path(lib, source_path), ierr);
-            if (a.empty()) {
-                e2 = ierr;
-                return false;
-            }
+            if (a.empty()) return false;
             extraArgs += " \"" + a + "\"";
             return true;
+#else
+            return posix_add_link_lib(lib, source_path, extraArgs, rpathDirs,
+                                      ierr);
+#endif
         };
         for (auto& st : prog.stmts) {
             if (st->kind != StmtKind::ExtDef) continue;
             auto* ed = static_cast<const ExtDefStmt*>(st.get());
-            std::string le;
-            if (!add_lib(ed->lib, le)) return "[Link] " + le;
+            if (!add_lib(ed->lib)) return "[Link] " + ierr;
         }
         for (auto& f : cfg.link_files) {
-            std::string ierr;
-            std::string a =
-                make_import_lib(resolve_lib_path(f, source_path), ierr);
-            if (a.empty()) return "[Link] " + ierr;
-            extraArgs += " \"" + a + "\"";
+            if (!add_lib(f)) return "[Link] " + ierr;
         }
     }
+    std::string rpathArgs;
+#ifndef _WIN32
+    for (const auto& d : rpathDirs) rpathArgs += " -Wl,-rpath,\"" + d + "\"";
+#endif
 
     // 5. 链接：g++ obj + runtime -> exe
     std::string rtLib;
@@ -10935,6 +11075,8 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     std::string linkLibs = "-lz";
 #ifdef _WIN32
     linkLibs += " -lwinhttp";
+#else
+    linkLibs += " -lm";
 #endif
 #ifdef VORTEX_RT_SQLITE
     linkLibs += std::string(" \"") + VORTEX_RT_SQLITE + "\"";
@@ -10944,15 +11086,13 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
 #ifdef VORTEX_LOCAL_OPT_LIB
     linkLibs += std::string(" -L\"") + VORTEX_LOCAL_OPT_LIB + "\"";
 #endif
-#ifndef VORTEX_DEFAULT_GCC_DIR
-#define VORTEX_DEFAULT_GCC_DIR "D:/gcc"
-#endif
 #ifdef VORTEX_LLD
-    // ---------- 用 LLVM lld 链接（生成 exe 不依赖外部 g++） ----------
-    // 仍需要 MinGW 的 C++ 运行库/启动对象（runtime 是 C++）。其目录默认取
-    // 环境变量 VORTEX_GCC_DIR，否则用编译时注入的默认路径。
-    const char* gp = std::getenv("VORTEX_GCC_DIR");
-    std::string gccDir = gp ? gp : VORTEX_DEFAULT_GCC_DIR;
+    // ---------- 用 LLVM lld 链接（Windows MinGW：生成 exe 不依赖外部 g++） ----------
+    // 仍需要 MinGW 的 C++ 运行库/启动对象（runtime 是 C++）。其目录优先取
+    // 环境变量 VORTEX_GCC_DIR，否则自动探测 PATH 中 g++ 的安装前缀。
+    std::string gccDir = resolve_gcc_root();
+    if (gccDir.empty())
+        return "[Link] MinGW gcc root not found (set VORTEX_GCC_DIR)";
     cmd = "\"" + std::string(VORTEX_LLD) + "\" \"" + objPath + "\" \"" + rtLib +
           "\"" + extraArgs + " -o \"" + cfg.output + "\" -static -L\"" +
           gccDir + "/lib\" \"" + gccDir + "/lib/crt2.o" +
@@ -10963,9 +11103,16 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     int rc = std::system(cmd.c_str());
     if (rc != 0) return "[Link] lld failed (code " + std::to_string(rc) + ")";
 #else
+#ifdef _WIN32
     cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + " -o \"" +
           cfg.output +
           "\" -static -static-libgcc -static-libstdc++ -pthread " + linkLibs;
+#else
+    // POSIX：外部 extdef 库可为共享库 (.so)，不能整链 -static；libgcc/libstdc++ 仍静态。
+    cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + rpathArgs +
+          " -o \"" + cfg.output +
+          "\" -static-libgcc -static-libstdc++ -pthread " + linkLibs;
+#endif
     if (cfg.debug) cmd += " -g";
     int rc = std::system(cmd.c_str());
     if (rc != 0) return "[Link] g++ failed (code " + std::to_string(rc) + ")";
