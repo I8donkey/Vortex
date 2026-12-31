@@ -27,6 +27,8 @@
 #include "vortex_modules.h"
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 namespace vortex {
@@ -1927,8 +1929,9 @@ ControlSignal Interpreter::exec_extdef(const ExtDefStmt* s) {
 }
 
 // 动态调用外部 C 函数：按声明签名构造实参，返回值转回 Vortex 值
+// Windows 用 LoadLibraryA/GetProcAddress，POSIX 用 dlopen/dlsym；
+// 库路径查找顺序（module_base_ 优先，再 cwd/系统路径）与错误信息两端一致。
 ValuePtr Interpreter::call_extern(const ExtDefStmt* ed, const CallExpr* e) {
-#ifdef _WIN32
     if (e->args.size() != ed->params.size())
         throw RuntimeError("extdef '" + ed->name + "' expects " +
                            std::to_string(ed->params.size()) + " args, got " +
@@ -1936,9 +1939,15 @@ ValuePtr Interpreter::call_extern(const ExtDefStmt* ed, const CallExpr* e) {
     // 加载库（相对路径先按脚本目录再按 cwd）；空 lib 用宿主进程
     auto load_lib = [&](const std::string& p) -> void* {
         auto it = ext_handles_.find(p);
-        if (it != ext_handles_.end()) return it->second;
+        if (it != ext_handles_.end() && it->second != nullptr)
+            return it->second;
+#ifdef _WIN32
         void* h = (void*)LoadLibraryA(p.c_str());
-        ext_handles_[p] = h;
+#else
+        void* h = dlopen(p.c_str(), RTLD_NOW);
+#endif
+        // 只缓存成功句柄，失败路径下次仍可重试（例如库后被放置到位）
+        if (h) ext_handles_[p] = h;
         return h;
     };
     void* handle = nullptr;
@@ -1947,12 +1956,20 @@ ValuePtr Interpreter::call_extern(const ExtDefStmt* ed, const CallExpr* e) {
             handle = load_lib(module_base_ + "/" + ed->lib);
         if (!handle) handle = load_lib(ed->lib);
     } else {
+#ifdef _WIN32
         handle = (void*)GetModuleHandleA(nullptr);
+#else
+        handle = dlopen(nullptr, RTLD_NOW);
+#endif
     }
     if (!handle)
         throw RuntimeError("extdef '" + ed->name + "': cannot load library '" +
                            ed->lib + "'");
-    FARPROC fp = GetProcAddress((HMODULE)handle, ed->name.c_str());
+#ifdef _WIN32
+    void* fp = (void*)GetProcAddress((HMODULE)handle, ed->name.c_str());
+#else
+    void* fp = dlsym(handle, ed->name.c_str());
+#endif
     if (!fp)
         throw RuntimeError("extdef '" + ed->name + "': symbol not found in '" +
                            ed->lib + "'");
@@ -2015,10 +2032,6 @@ ValuePtr Interpreter::call_extern(const ExtDefStmt* ed, const CallExpr* e) {
     }
     // cptr：指针按整型返回
     return Value::make_int(r);
-#else
-    throw RuntimeError("extdef '" + ed->name +
-                       "': external C functions are only supported on Windows");
-#endif
 }
 
 // 查重载：先精确匹配 (左类型, 右类型)，再沿左/右操作数的类父链回退；

@@ -220,9 +220,12 @@ else()
     message(FATAL_ERROR "liblzma (lzma.h + liblzma) is required for .vtp packing; install liblzma-dev (Linux/macOS) or a mingw-w64 liblzma (Windows).")
 endif()
 
-# net 模块使用 WinHTTP（仅 Windows）
+# net 模块使用 WinHTTP（仅 Windows）；POSIX 用原生 socket，不依赖 libcurl
 if(WIN32)
     target_link_libraries(vortex_core PUBLIC winhttp)
+else()
+    # extdef 解释器侧使用 dlopen/dlsym（glibc>=2.34/macOS 上为空列表）
+    target_link_libraries(vortex_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
 # 扩展功能宏：真实 SDK 存在时开启
