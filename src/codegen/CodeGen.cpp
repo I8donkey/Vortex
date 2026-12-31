@@ -16,6 +16,7 @@
 #include "interpreter.h"
 #include "lexer.h"
 #include "parser.h"
+#include "stdlib_decl.h"
 
 // LLVM
 #include <llvm/Config/llvm-config.h>
@@ -419,6 +420,13 @@ class Gen {
 
     // 内置函数调用
     LVal gen_call(const CallExpr* c);
+    // 阶段 3 声明表通用发射与查表（仅匹配 CgMode::Generic 行；未命中不产码回落旧链）
+    const stdlib::FnDecl* find_stdlib_generic(const std::string& fname,
+                                              const CallExpr* c);
+    LVal gen_stdlib_generic(const stdlib::FnDecl* d, const CallExpr* c);
+    llvm::Value* to_fp_val(const LVal& v);
+    llvm::Value* val_to_str_val(const LVal& v);
+    LVal nothing_val();
     // 输出一个值到 stdout
     void emit_any(LVal v);
     void emit_any_live(LVal v);
@@ -2505,6 +2513,239 @@ LVal Gen::gen_ext_binop(const std::string& op, LVal l, LVal r) {
 }
 
 // ---------- 函数调用 ----------
+// ==================== 阶段 3 标准库声明表通用发射器 ====================
+namespace {
+
+VType stdlib_ty_to_vtype(stdlib::Ty t) {
+    switch (t) {
+        case stdlib::Ty::Void: return VType::Void;
+        case stdlib::Ty::Int: return VType::Int;
+        case stdlib::Ty::UInt: return VType::UInt;
+        case stdlib::Ty::Float: return VType::Float;
+        case stdlib::Ty::Bool: return VType::Bool;
+        case stdlib::Ty::Str: return VType::Str;
+        case stdlib::Ty::StrList: return VType::StrList;
+        case stdlib::Ty::StrListList: return VType::StrListList;
+        case stdlib::Ty::List: return VType::List;
+        case stdlib::Ty::Dict: return VType::Dict;
+        case stdlib::Ty::Tuple: return VType::Tuple;
+        case stdlib::Ty::Pair: return VType::Pair;
+        case stdlib::Ty::Json: return VType::Json;
+        case stdlib::Ty::Bin: return VType::Bin;
+        case stdlib::Ty::Handle: return VType::Str;  // 句柄占用 Str 指针槽
+        case stdlib::Ty::Optional: return VType::Optional;
+        case stdlib::Ty::Any: return VType::Int;
+    }
+    return VType::Int;
+}
+
+// decl_vor ABI 类型映射：runtime C 的 bool 参数/返回在现有分支中以 Int(i64) 声明
+VType stdlib_abi_vtype(stdlib::Ty t) {
+    if (t == stdlib::Ty::Bool) return VType::Int;
+    return stdlib_ty_to_vtype(t);
+}
+
+stdlib::Ty stdlib_vtype_to_ty(VType t) {
+    switch (t) {
+        case VType::Int:
+        case VType::Char:
+        case VType::Unichar: return stdlib::Ty::Int;
+        case VType::UInt: return stdlib::Ty::UInt;
+        case VType::Float: return stdlib::Ty::Float;
+        case VType::Bool: return stdlib::Ty::Bool;
+        case VType::Str: return stdlib::Ty::Str;
+        case VType::StrList: return stdlib::Ty::StrList;
+        case VType::StrListList: return stdlib::Ty::StrListList;
+        case VType::List: return stdlib::Ty::List;
+        case VType::Dict: return stdlib::Ty::Dict;
+        case VType::Tuple: return stdlib::Ty::Tuple;
+        case VType::Pair: return stdlib::Ty::Pair;
+        case VType::Json: return stdlib::Ty::Json;
+        case VType::Bin: return stdlib::Ty::Bin;
+        case VType::Optional: return stdlib::Ty::Optional;
+        case VType::Void: return stdlib::Ty::Void;
+        default: return stdlib::Ty::Any;
+    }
+}
+
+}  // namespace
+
+llvm::Value* Gen::to_fp_val(const LVal& v) {
+    if (v.type == VType::Float) return v.val;
+    return B->CreateSIToFP(v.val, B->getDoubleTy(), "a.f");
+}
+
+llvm::Value* Gen::val_to_str_val(const LVal& v) {
+    if (v.type == VType::Str || v.type == VType::Json) return v.val;
+    if (v.type == VType::Int) {
+        llvm::Value* fn = decl_vor("vor_i64_to_str", VType::Str, {VType::Int});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val});
+    }
+    if (v.type == VType::Float) {
+        llvm::Value* fn =
+            decl_vor("vor_double_to_str", VType::Str, {VType::Float});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn), {v.val});
+    }
+    if (v.type == VType::Bool) {
+        llvm::Value* tstr = B->CreateGlobalString("true", "bstr");
+        llvm::Value* fstr = B->CreateGlobalString("false", "bstr");
+        llvm::Value* sel = B->CreateSelect(v.val, tstr, fstr);
+        llvm::Value* fn = decl_vor("vor_str_from_cstr", VType::Str, {VType::Str});
+        return B->CreateCall(llvm::cast<llvm::Function>(fn), {sel});
+    }
+    return B->CreateCall(
+        llvm::cast<llvm::Function>(
+            decl_vor("vor_str_from_cstr", VType::Str, {VType::Str})),
+        {B->CreateGlobalString("", "estr")});
+}
+
+LVal Gen::nothing_val() {
+    return LVal{VType::Void, nullptr};
+}
+
+const stdlib::FnDecl* Gen::find_stdlib_generic(const std::string& fname,
+                                               const CallExpr* c) {
+    const size_t dot = fname.find('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= fname.size())
+        return nullptr;
+    const std::string module = fname.substr(0, dot);
+    const std::string name = fname.substr(dot + 1);
+    stdlib::ModuleDecls md = stdlib::module_decls(module.c_str());
+    if (md.count == 0) return nullptr;
+
+    // 先做纯表 arity/CgMode 预检：无 Generic 候选时零副作用、不产码直接回落旧链
+    bool any_arity = false;
+    for (size_t i = 0; i < md.count; ++i) {
+        const stdlib::FnDecl& d = md.rows[i];
+        if (d.cg_mode == stdlib::CgMode::Generic && !(d.flags & stdlib::EditorOnly) &&
+            d.name && name == d.name &&
+            stdlib::decl_arity_matches(d, c->args.size(), false)) {
+            any_arity = true;
+            break;
+        }
+    }
+    if (!any_arity) return nullptr;
+
+    std::vector<stdlib::Ty> arg_tys;
+    arg_tys.reserve(c->args.size());
+    for (const auto& a : c->args)
+        arg_tys.push_back(stdlib_vtype_to_ty(infer_expr_type(a.get())));
+
+    const stdlib::FnDecl* out = nullptr;
+    if (!stdlib::find_generic(module.c_str(), name.c_str(), c->args.size(),
+                              arg_tys, out))
+        return nullptr;
+    return out;
+}
+
+LVal Gen::gen_stdlib_generic(const stdlib::FnDecl* d, const CallExpr* c) {
+    if (!d) return nothing_val();
+    const std::string mname = d->module ? d->module : "";
+    const std::string dname = d->name ? d->name : "";
+    const std::string full = mname + "." + dname;
+    const size_t argc = c->args.size();
+    if (!stdlib::decl_arity_matches(*d, argc, false)) {
+        const size_t hi = (d->cg_max == stdlib::kVariadicArity)
+                              ? static_cast<size_t>(-1)
+                              : static_cast<size_t>(d->cg_max);
+        throw std::runtime_error(full + " expects " +
+                                 std::to_string(static_cast<size_t>(d->cg_min)) +
+                                 "~" + std::to_string(hi) + " args, got " +
+                                 std::to_string(argc));
+    }
+    if (!d->rt_symbol || !*d->rt_symbol)
+        throw std::runtime_error("[stdlib] Generic row missing rt_symbol: " +
+                                 full);
+
+    // 1. 按位置从左到右单次求值所有实参
+    std::vector<LVal> argv;
+    argv.reserve(argc);
+    for (const auto& a : c->args) argv.push_back(gen_expr(a.get()));
+
+    // 2. 逐参转换为 C ABI 值（缺省尾部用常量默认值补齐）
+    const size_t nparam =
+        d->nparams <= stdlib::kMaxParams ? d->nparams : stdlib::kMaxParams;
+    std::vector<VType> abi_params;
+    abi_params.reserve(nparam);
+    std::vector<llvm::Value*> call_args;
+    call_args.reserve(nparam);
+    for (size_t i = 0; i < nparam; ++i) {
+        const stdlib::ParamSpec& ps = d->params[i];
+        const VType avt = stdlib_abi_vtype(ps.abi);
+        abi_params.push_back(avt);
+        llvm::Value* arg = nullptr;
+        if (i < argc) {
+            const LVal& v = argv[i];
+            switch (ps.conv) {
+                case stdlib::Conv::Direct: arg = v.val; break;
+                case stdlib::Conv::ToInt: arg = to_i64(v); break;
+                case stdlib::Conv::ToFloat: arg = to_fp_val(v); break;
+                case stdlib::Conv::ToStr: arg = val_to_str_val(v); break;
+                case stdlib::Conv::ToCStr:
+                    arg = B->CreateCall(
+                        llvm::cast<llvm::Function>(decl_vor(
+                            "vor_str_cstr", VType::Str, {VType::Str})),
+                        {v.val});
+                    break;
+            }
+        } else {
+            switch (ps.def_kind) {
+                case stdlib::DefKind::Int:
+                    arg = B->getInt64(ps.def_i);
+                    break;
+                case stdlib::DefKind::Float:
+                    arg = llvm::ConstantFP::get(B->getDoubleTy(), ps.def_f);
+                    break;
+                case stdlib::DefKind::Str:
+                    arg = vstr_const(ps.def_s ? ps.def_s : "");
+                    break;
+                case stdlib::DefKind::NullPtr:
+                    arg = llvm::ConstantPointerNull::get(B->getPtrTy());
+                    break;
+                case stdlib::DefKind::None:
+                case stdlib::DefKind::Custom:
+                    throw std::runtime_error(
+                        "[stdlib] unsupported default kind for omitted arg: " +
+                        full);
+            }
+        }
+        if (!arg)
+            throw std::runtime_error("[stdlib] null argument value for " + full);
+        llvm::Type* wantTy = llvm_type(avt);
+        if (arg->getType() != wantTy) {
+            if (arg->getType()->isIntegerTy() && wantTy->isIntegerTy()) {
+                arg = arg->getType()->isIntegerTy(1)
+                          ? B->CreateZExt(arg, wantTy)
+                          : B->CreateIntCast(arg, wantTy, false);
+            } else if (arg->getType()->isPointerTy() && wantTy->isPointerTy()) {
+                arg = B->CreatePointerCast(arg, wantTy);
+            }
+        }
+        call_args.push_back(arg);
+    }
+
+    // 3. 声明/复用 runtime C 函数并调用（声明经 declare_runtime 按名缓存）
+    llvm::Function* fn = llvm::cast<llvm::Function>(
+        decl_vor(d->rt_symbol, stdlib_abi_vtype(d->abi_ret), abi_params));
+    const bool void_abi = fn->getReturnType()->isVoidTy();
+    llvm::CallInst* call =
+        B->CreateCall(fn, call_args, void_abi ? "" : "sc.call");
+
+    // 4. 按 RetConv 构造 LVal 返回
+    switch (d->ret_conv) {
+        case stdlib::RetConv::VoidNothing:
+            return nothing_val();
+        case stdlib::RetConv::BoolCmpNeZero:
+            if (void_abi) return {VType::Bool, B->getFalse()};
+            return {VType::Bool,
+                    B->CreateICmpNE(
+                        call, llvm::ConstantInt::get(call->getType(), 0))};
+        case stdlib::RetConv::Direct:
+        default:
+            return {stdlib_ty_to_vtype(d->ret_ty), call};
+    }
+}
+
 LVal Gen::gen_call(const CallExpr* c) {
     // class 构造：Point(...) / Point3(...)
     if (c->callee->kind == ExprKind::Identifier) {
@@ -2547,6 +2788,14 @@ LVal Gen::gen_call(const CallExpr* c) {
             fname = static_cast<const IdentifierExpr*>(m->object.get())->name +
                     "." + m->member;
         }
+    }
+
+    // 阶段 3 模块声明表查表入口：只匹配 CgMode::Generic 行。
+    // 3.0 各模块 .inc 均为空占位（后续未迁移行均为 Custom），此处恒不命中、零产码。
+    if (c->callee->kind == ExprKind::MemberAccess &&
+        fname.find('.') != std::string::npos) {
+        if (const stdlib::FnDecl* d = find_stdlib_generic(fname, c))
+            return gen_stdlib_generic(d, c);
     }
 
     // ---- dict.fromkeys(keys [, default]) static factory ----

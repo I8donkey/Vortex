@@ -24,6 +24,9 @@
 #include "xml_module.h"
 #include "zip_module.h"
 
+// 阶段 3.0：表驱动注册基础设施（各模块在各自批次迁移到 StdModuleBuilder）
+#include "stdlib_register.h"
+
 namespace vortex {
 
 void register_extension_modules(
