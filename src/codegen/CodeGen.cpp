@@ -4350,20 +4350,6 @@ LVal Gen::gen_call(const CallExpr* c) {
                 B->CreateCall(llvm::cast<llvm::Function>(fn), {arg})};
     }
 
-    // ---- 扩展模块转发：base64.（encode / decode） ----
-    if (fname == "base64.encode") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_base64_encode", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-    if (fname == "base64.decode") {
-        llvm::Value* s = val_to_str(gen_expr(c->args[0].get()));
-        llvm::Value* fn =
-            decl_vor("vor_base64_decode", VType::Str, {VType::Str});
-        return {VType::Str, B->CreateCall(llvm::cast<llvm::Function>(fn), {s})};
-    }
-
     // ----
     // 扩展模块转发：datetime.（ymd/to_iso/from_iso/today/add_days/days_between）
     // ----
