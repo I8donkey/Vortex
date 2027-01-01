@@ -269,21 +269,22 @@ if(VORTEX_LZMA_INCLUDE AND VORTEX_LZMA_LIB)
     target_include_directories(vtpm PRIVATE ${VORTEX_LZMA_INCLUDE})
     target_link_libraries(vtpm PRIVATE ${VORTEX_LZMA_LIB})
 endif()
-if(MINGW)
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(vtpm PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
-
 # === vmake：轻量构建工具（解析 VmakeLists.txt 并生成 Ninja 构建文件） ===
 option(VORTEX_BUILD_VMAKE "Build the vmake build tool" ON)
 if(VORTEX_BUILD_VMAKE)
     add_executable(vmake vmake/vmake.cpp)
-    if(MINGW)
+    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_link_options(vmake PRIVATE -static -static-libgcc -static-libstdc++)
     endif()
 endif()
 
 # 若为 MinGW，静态链接标准库（避免依赖 libgcc/libstdc++ dll）
-if(MINGW)
+# clang（MSYS2 CLANG64，默认 libc++）没有 libgcc/libstdc++ 静态库，跳过这三项，
+# 运行库 DLL 由发布打包时按 ldd 依赖收集；gcc 保持原有全静态行为。
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(vortex PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 

@@ -10628,6 +10628,31 @@ static std::string resolve_gcc_root() {
 }
 #endif
 
+#ifdef _WIN32
+// 链接驱动解析（Windows）：g++ 裸命令名交给 PATH 解析时，PATH 顺序可能把链接
+// 带去另一个 MinGW 工具链（其 C++ 运行库与构建 libvortex_runtime.a 的不匹配，
+// 典型症状：undefined reference to std::codecvt<wchar_t, char, mbstate_t>）。
+// 解析顺序：$VORTEX_CXX > $VORTEX_GCC_DIR/bin 下的 clang++/g++（绝对路径，与
+// 构建 runtime 的工具链同源）> PATH 上的 clang++ > PATH 上的 g++。
+static std::string resolve_link_cxx() {
+    if (const char* cxx = std::getenv("VORTEX_CXX")) {
+        if (*cxx) return cxx;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
+        std::string root(gp);
+        for (const std::string& name : {"clang++.exe", "g++.exe"}) {
+            fs::path cand = fs::path(root) / "bin" / name;
+            if (fs::is_regular_file(cand, ec))
+                return "\"" + cand.string() + "\"";
+        }
+    }
+    if (!find_program_on_path("clang++").empty()) return "clang++";
+    return "g++";
+}
+#endif
+
 // 解析 extdef 的 from 库路径：绝对路径原样；相对路径先按"源文件目录"再按 CWD
 static std::string resolve_lib_path(const std::string& lib,
                                     const std::string& source_path) {
@@ -10952,9 +10977,15 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     if (rc != 0) return "[Link] lld failed (code " + std::to_string(rc) + ")";
 #else
 #ifdef _WIN32
-    cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + " -o \"" +
-          cfg.output +
-          "\" -static -static-libgcc -static-libstdc++ -pthread " + linkLibs;
+    // g++（MinGW GCC/libstdc++）保持全静态；clang++（如 MSYS2 CLANG64，默认
+    // libc++）没有 gcc 语义的 -static-libstdc++，依赖 DLL 由发布打包收集。
+    const std::string linkCxx = resolve_link_cxx();
+    std::string cxxFlags =
+        (linkCxx.find("clang++") != std::string::npos)
+            ? " -pthread "
+            : " -static -static-libgcc -static-libstdc++ -pthread ";
+    cmd = linkCxx + " \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs +
+          " -o \"" + cfg.output + "\"" + cxxFlags + linkLibs;
 #else
     // POSIX：外部 extdef 库可为共享库 (.so)，不能整链 -static；libgcc/libstdc++ 仍静态。
     cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + rpathArgs +

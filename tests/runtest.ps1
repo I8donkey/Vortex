@@ -180,7 +180,11 @@ if (-not $isWin -and ($tests -contains "test_extdef_posix")) {
     $ccProg = if ($env:CC) { $env:CC } else { "cc" }
     $unameS = ""
     try { $unameS = ((& uname -s) | Out-String).Trim() } catch { }
-    $soFlags = if ($unameS -eq "Darwin") { @("-dynamiclib") } else { @("-shared", "-fPIC") }
+    # 直接赋值数组字面量：写成 `$soFlags = if (...) { @("-dynamiclib") }` 会把
+    # 单元素数组经流水线展开成字符串，后面 @soFlags splat 时按字符拆参
+    # （macOS 上 clang 收到 '-','d','y','n',... 而构建失败）。
+    $soFlags = @("-shared", "-fPIC")
+    if ($unameS -eq "Darwin") { $soFlags = @("-dynamiclib") }
     $soErr = Join-Path $testsDir ".extdef_posix_build.err"
     & $ccProg @soFlags -o $soOut $soSrc 2> $soErr
     $soCode = $LASTEXITCODE
@@ -354,8 +358,8 @@ foreach ($t in $tests) {
                         }
                     }
                 }
-                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").TrimEnd("`n")
-                $actual   = ([string]$gOut).Replace("`r`n","`n").TrimEnd("`n")
+                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
+                $actual   = ([string]$gOut).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
                 $ok = ($gCode -eq 0) -and ($actual -eq $expected)
                 return [PSCustomObject]@{
                     TestName = $testName
@@ -392,7 +396,10 @@ foreach ($t in $tests) {
                 }
                 $norm = {
                     param($s)
-                    $t = ([string]$s).Replace("`r`n", "`n")
+                    # CRLF -> LF；再清掉残留的孤立 \r（CRLF 源码的源码行在
+                    # Windows 文本模式 stderr 上会产生 \r\r\n，单次替换后
+                    # 仍剩一个 \r，导致与 LF 的 .err.expected 比对失败）。
+                    $t = ([string]$s).Replace("`r`n", "`n").Replace("`r", "")
                     $t = $t.Replace($workDir + [System.IO.Path]::DirectorySeparatorChar, "")
                     $t = $t.Replace($workDir + "/", "")
                     return $t.TrimEnd("`n")
@@ -516,7 +523,16 @@ foreach ($t in $tests) {
             }
             if ($ccCode -ne 0) {
                 Remove-Item $outCcExe -ErrorAction SilentlyContinue
-                return & $mkStatus $testName "cc_compile_fail" $gCode $gOut $gErr
+                # 不走 mkStatus：要把真实的编译器 stderr 带出去（mkStatus 的
+                # CcCompileLog 填的是 interp stderr，曾把失败原因显示错）。
+                return [PSCustomObject]@{
+                    TestName = $testName; Status = "cc_compile_fail"; IsExpected = $false
+                    InterpCode = $gCode; InterpOut = $gOut; InterpErr = $gErr
+                    CcCode = $ccCode; CcOut = $ccOut; CcErr = $ccErr
+                    DbgMismatch = $null; CcCompileLog = $ccErr
+                    InterpCmd = $interpCmd; CcCompileCmd = $ccBuildCmd
+                    CcRunCmd = $null; DbgCompileCmd = $null; DbgRunCmd = $null
+                }
             }
 
             # run normal executable
