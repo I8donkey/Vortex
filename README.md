@@ -1,5 +1,6 @@
 # Vortex
-![License](https://img.shields.io/github/license/i8donkey/vortex) ![Author](https://img.shields.io/badge/Author-i8doney-orange) 
+
+![License](https://img.shields.io/github/license/i8donkey/vortex) ![Author](https://img.shields.io/badge/Author-i8doney-blue) ![Warn](https://img.shields.io/badge/Co--create_with_AI-red)
 
 > 简体中文版见：[中文文档](README_zh.md)
 
@@ -37,8 +38,6 @@ Vortex ships batteries for scripting: dynamic-typed scalars, containers, functio
 # line comment (rest of the line is ignored)
 ```
 
-
-
 ### Literals
 
 - Integers: decimal `42`, binary `0b1010`, octal `0o17`, hex `0x2A`
@@ -57,8 +56,6 @@ bool flag = true
 object nil = None
 ```
 
-
-
 > Note: Vortex uses explicit typing on declarations (`int x = 42;`) rather than Python's implicit binding. See [Variables](#variables).
 
 ### Types
@@ -70,8 +67,6 @@ Container: `list`, `stack`, `queue`, `set`, `undset`, `dict`, `pair`, `tuple`.
 Core containers support `len`, `clear`, `contains` and `copy`; lists additionally support `append`/`insert`/`erase`/`remove`/`find`/`count`/`reverse`/`sort`/`slice`/`sum`/`mean`, dictionaries support `put`/`get`/`pop`/`setdefault`/`erase`/`empty`/`update`, and sets provide union/intersection/difference/symmetric-difference plus subset/superset/disjoint predicates. Stacks/queues provide `push`/`pop` plus `top` or `front`/`back`. `range(start, end[, step])`, `format(value[, spec])`, `isinstance(value, "Type")` and character conversions work in both backends; see [USAGE.md](USAGE.md#304-container-methods-and-ranges).
 
 Special: `object` (any), `function` (callable), `None`.
-
-
 
 ### Variables
 
@@ -92,26 +87,24 @@ del x;                # delete binding
 
 Compound assignment mirrors Python: `x += 1`, `x -= 2`, `x *= 3`, `x /= 4`, `x //= 2`, `x %= 3`, `x &= m`, `x |= m`, `x ^= m`, `x <<= n`, `x >>= n`.
 
-
-
 ### Operators (lowest → highest precedence)
 
-| Precedence | Operator | Meaning |
-|---|---|---|
-| 1 | `c ? a : b` | ternary |
-| 2 | `\|\|` | logical or |
-| 3 | `&&` | logical and |
-| 4 | `\|` | bitwise or |
-| 5 | `^` | bitwise xor |
-| 6 | `&` | bitwise and |
-| 7 | `==` `!=` | equality |
-| 8 | `<` `>` `<=` `>=` | relational |
-| 9 | `<<` `>>` | shift |
-| 10 | `+` `-` | additive |
-| 11 | `*` `/` `//` `%` | multiplicative (`//` integer div) |
-| 12 | `**` | power (right-assoc) |
-| 13 | unary `!  -  +  ~  @` | not / negate / plus / deref & addr (`not` ≡ `!`, `~` value, `@` slot addr) |
-| 14 | `.` `[]` `()` | member / subscript / call (postfix) |
+| Precedence | Operator              | Meaning                                                                    |
+| ---------- | --------------------- | -------------------------------------------------------------------------- |
+| 1          | `c ? a : b`           | ternary                                                                    |
+| 2          | `\|\|`                | logical or                                                                 |
+| 3          | `&&`                  | logical and                                                                |
+| 4          | `\|`                  | bitwise or                                                                 |
+| 5          | `^`                   | bitwise xor                                                                |
+| 6          | `&`                   | bitwise and                                                                |
+| 7          | `==` `!=`             | equality                                                                   |
+| 8          | `<` `>` `<=` `>=`     | relational                                                                 |
+| 9          | `<<` `>>`             | shift                                                                      |
+| 10         | `+` `-`               | additive                                                                   |
+| 11         | `*` `/` `//` `%`      | multiplicative (`//` integer div)                                          |
+| 12         | `**`                  | power (right-assoc)                                                        |
+| 13         | unary `!  -  +  ~  @` | not / negate / plus / deref & addr (`not` ≡ `!`, `~` value, `@` slot addr) |
+| 14         | `.` `[]` `()`         | member / subscript / call (postfix)                                        |
 
 `not`, `and`, `or` keywords are also accepted as `!`, `&&`, `||`.
 
@@ -120,8 +113,6 @@ int a = (1 + 2) * 3 ** 2;   # 27
 bool b = a > 20 && a < 30;  # true
 int c = 7 // 2;             # 3
 ```
-
-
 
 ### Control Flow
 
@@ -142,8 +133,6 @@ while (cond) {
 
 return;      # or return value;
 ```
-
-
 
 ### Functions, Lambda & Closures
 
@@ -170,8 +159,6 @@ print(bump(2));          # 102 — captured by reference
 ```
 
 Named arguments use `name = value` at the call site.
-
-
 
 ### Classes & Inheritance
 
@@ -201,8 +188,6 @@ print(q.x);              # 1 — inherited field
 
 A subclass inherits fields and methods even when it declares no `init` of its own (the parent `init` is used).
 
-
-
 ### Operator Overloading
 
 Top-level `operator` declarations overload a binary or unary operator for specific operand types (static dispatch on the operand types).
@@ -226,8 +211,6 @@ node u = p + 5;
 ```
 
 Form: `<ret> operator <ltype> <lname> <op> <rtype> <rname> { ... }` for binary, `<ret> operator <op> <type> <name> { ... }` for unary. Declarations are allowed **only at top level** — not inside a `class` body. Both `>` and `<` may be used as prefix unary operators this way.
-
-
 
 ### Type Inference (`auto`) & Destructuring
 
@@ -258,8 +241,6 @@ auto twice(int a) { return a * 2; }       # return type inferred
 
 Destructuring binds by position, and the tuple literal `(a, b, c)` is also how tuples are written (`tuple` values report `auto_generated_class(...)` via `type()`, see [Built-in Functions](#built-in-functions)).
 
-
-
 ### Exact Decimals (`extfloat`)
 
 `extfloat` is an exact base-10 decimal type (like Python's `decimal`), written with an `ext` suffix. Arithmetic, comparison and conversion are exact and identical across both backends.
@@ -284,8 +265,6 @@ print(str(a));         # 0.1
 
 An `extfloat` literal is written `0.1ext` (or `1ext`). Mixing with `int`/`float` promotes the other operand exactly (e.g. `a + 1`, `1 + a`, `0.1 + 0.2ext`). Division keeps 25 significant digits; `//` (floor division) and `%` follow sign conventions consistent with the integer operators.
 
-
-
 ### External C Functions (`extdef`)
 
 `extdef` declares a function that lives in an external C library / DLL and calls it directly. Supported C types: `cint`, `cuint`, `clong`, `culong`, `cdouble`, `cstr` (string), `cptr` (opaque pointer).
@@ -302,8 +281,6 @@ print(crc32(0, "hello", 5)); # 907060870
 - **`vtcc`** declares the symbol and links automatically: for each `from` DLL it generates a MinGW import library (`gendef` + `dlltool`) and appends it to the link step — no manual linking required.
 - **`vtpm pack`** bundles the DLLs referenced by `extdef ... from` into the `.vtp` (and recursively scans the PE import tables of any `.exe`/`.dll` input), so the package is self-contained.
 - The `.dll` must be resolvable at runtime (next to the executable or on `PATH`).
-
-
 
 ### Containers & Subscripting
 
@@ -322,8 +299,6 @@ tuple t = (1, 2, 3);              # tuple literal
 
 `stack`, `queue`, `undset` are also available. `a.b` performs member access.
 
-
-
 ### String Operations
 
 ```vt
@@ -332,8 +307,6 @@ int n = s.length;              # 11
 str t = "a" + "b";             # concatenation
 bool has = s.contains("world");
 ```
-
-
 
 ### Reference Semantics (`@` / `~`)
 
@@ -346,8 +319,6 @@ print(~@x);    # 10
 int y = x;
 ~@y += 1;      # increment through reference
 ```
-
-
 
 ### Exceptions (`try` / `catch` / `finally`, `raise`)
 
@@ -380,8 +351,6 @@ try { raise "plain"; } catch (e) { print(e); }   # a bare value is caught by an 
 - `catch (<Type> e)` matches that type and its subclasses; a **non-matching** exception propagates to the next enclosing `try`. `catch (e)` (no type) catches everything.
 - Built-in runtime errors are typed too: `int("bad")` raises a `ValueError`, so `catch (ValueError e)` matches it.
 
-
-
 ### Import / Modules
 
 ```vt
@@ -391,8 +360,6 @@ from random import seed;
 ```
 
 See [Standard Library Modules](#standard-library-modules).
-
-
 
 ### Built-in Functions
 
@@ -405,8 +372,6 @@ See [Standard Library Modules](#standard-library-modules).
 ### Concurrency
 
 The `thread` module provides thread creation/join, mutex, atomics, channels, and a thread pool. See the USAGE document for signatures.
-
-
 
 ### Notes vs Python
 
@@ -421,31 +386,31 @@ The `thread` module provides thread creation/join, mutex, atomics, channels, and
 
 ## Standard Library Modules
 
-| Module | Purpose |
-|---|---|
-| `math` | constants `pi` `e` `tau` `inf` `nan`; `sqrt cbrt pow ipow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil round fmod gcd lcm isinf isnan hypot` |
-| `time` | `time sleep gmtime localtime mktime strftime strptime counter reset_counter process_time` |
-| `random` | `seed getstate setstate random uniform randint randrange choice choices shuffle sample gauss expovariate triangular` |
-| `thread` | threads, mutex, atomic, channel, thread pool |
-| `log` | logging |
-| `file` | read/write/append/exists/remove/rename/size/isdir/isfile/mkdir/rmdir/listdir |
-| `zip` | add/extract/count/has/names (zlib) |
-| `xml` | escape/unescape/parse_text |
-| `html` | escape/unescape/strip_tags |
-| `sql` | open/close/execute/table_exists/query/query_one (SQLite) |
-| `os` | getenv/hasenv/setenv/unsetenv/cwd/chdir/pid/platform/home/tempdir/path_join |
-| `regex` | valid/match/search/find/find_all/replace/count |
-| `json` | valid/parse_str/parse_int/parse_float/parse_bool/stringify_* |
-| `base64` | encode/decode |
-| `datetime` | ymd/to_iso/from_iso/today/add_days/days_between |
-| `csv` | to_line/count_fields/field_at/quote/parse_line (escaping) |
-| `hash` | md5/sha1/sha256 (hex digests) |
-| `text` | case/trim/search/replace/format interpolation string tools |
-| `net` | url encode/decode/http_get/http_post (WinHTTP) |
-| `sys` | version/platform/time_ms/clock/sleep/exit |
-| `gui` | Qt windows/widgets/layout/events/msgbox (editor-only) |
-| `game2d` | 2D images, sprites, collisions and drawing (software-rendered) |
-| `render3d` | software rasterizer: scenes, cameras, meshes, materials, lights, `render` |
+| Module     | Purpose                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `math`     | constants `pi` `e` `tau` `inf` `nan`; `sqrt cbrt pow ipow exp log log2 log10 sin cos tan asin acos atan atan2 sinh cosh tanh floor ceil round fmod gcd lcm isinf isnan hypot` |
+| `time`     | `time sleep gmtime localtime mktime strftime strptime counter reset_counter process_time`                                                                                     |
+| `random`   | `seed getstate setstate random uniform randint randrange choice choices shuffle sample gauss expovariate triangular`                                                          |
+| `thread`   | threads, mutex, atomic, channel, thread pool                                                                                                                                  |
+| `log`      | logging                                                                                                                                                                       |
+| `file`     | read/write/append/exists/remove/rename/size/isdir/isfile/mkdir/rmdir/listdir                                                                                                  |
+| `zip`      | add/extract/count/has/names (zlib)                                                                                                                                            |
+| `xml`      | escape/unescape/parse_text                                                                                                                                                    |
+| `html`     | escape/unescape/strip_tags                                                                                                                                                    |
+| `sql`      | open/close/execute/table_exists/query/query_one (SQLite)                                                                                                                      |
+| `os`       | getenv/hasenv/setenv/unsetenv/cwd/chdir/pid/platform/home/tempdir/path_join                                                                                                   |
+| `regex`    | valid/match/search/find/find_all/replace/count                                                                                                                                |
+| `json`     | valid/parse_str/parse_int/parse_float/parse_bool/stringify_*                                                                                                                  |
+| `base64`   | encode/decode                                                                                                                                                                 |
+| `datetime` | ymd/to_iso/from_iso/today/add_days/days_between                                                                                                                               |
+| `csv`      | to_line/count_fields/field_at/quote/parse_line (escaping)                                                                                                                     |
+| `hash`     | md5/sha1/sha256 (hex digests)                                                                                                                                                 |
+| `text`     | case/trim/search/replace/format interpolation string tools                                                                                                                    |
+| `net`      | url encode/decode/http_get/http_post (WinHTTP)                                                                                                                                |
+| `sys`      | version/platform/time_ms/clock/sleep/exit                                                                                                                                     |
+| `gui`      | Qt windows/widgets/layout/events/msgbox (editor-only)                                                                                                                         |
+| `game2d`   | 2D images, sprites, collisions and drawing (software-rendered)                                                                                                                |
+| `render3d` | software rasterizer: scenes, cameras, meshes, materials, lights, `render`                                                                                                     |
 
 ---
 
