@@ -70,11 +70,12 @@ jobs:
       - name: Build matrix JSON
         id: matrix
         shell: bash
+        # 三个平台统一 clang + Ninja（要求：Windows=MSYS2 clang64，Linux/macOS=clang）。
         run: |
           ALL='[
-            {"os":"ubuntu-latest","cc":"gcc","cxx":"g++","generator":"Unix Makefiles","target":"linux","host":"linux","enabled":"${{ inputs.build_linux }}"},
-            {"os":"windows-latest","cc":"gcc","cxx":"g++","generator":"Ninja","target":"windows","host":"windows","enabled":"${{ inputs.build_windows }}"},
-            {"os":"macos-latest","cc":"clang","cxx":"clang++","generator":"Unix Makefiles","target":"macos","host":"mac","enabled":"${{ inputs.build_macos }}"}
+            {"os":"ubuntu-latest","cc":"clang","cxx":"clang++","target":"linux","host":"linux","enabled":"${{ inputs.build_linux }}"},
+            {"os":"windows-latest","cc":"clang","cxx":"clang++","target":"windows","host":"windows","enabled":"${{ inputs.build_windows }}"},
+            {"os":"macos-latest","cc":"clang","cxx":"clang++","target":"macos","host":"mac","enabled":"${{ inputs.build_macos }}"}
           ]'
           MATRIX=$(echo "$ALL" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(json.dumps({"include":[{k:v for k,v in e.items() if k!="enabled"} for e in d if e["enabled"] in ("true","")]}))')
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
@@ -101,6 +102,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # Ninja 的增量依赖数据库按提交滚动缓存：恢复后 ninja 依据上次的
+      # .ninja_deps/.ninja_log 精确判断重编译范围（输出文件缺失时会自动全量重建，
+      # 只影响速度不影响正确性）。
+      - name: Cache Ninja build database (.ninja_deps/.ninja_log)
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/.ninja_deps
+            build/.ninja_log
+          key: ninja-deps-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: |
+            ninja-deps-${{ matrix.os }}-
 
       # ---------------- dependencies ----------------
       # Editor (Qt/SDL) is only built when a release is requested, so plain
@@ -173,25 +187,34 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\msys64\var\cache\pacman\pkg
-          key: ${{ runner.os }}-msys2-${{ inputs.create_release }}-${{ inputs.with_llvm }}
+          key: ${{ runner.os }}-msys2-clang64-${{ inputs.create_release }}-${{ inputs.with_llvm }}
           restore-keys: |
-            ${{ runner.os }}-msys2-
-      - name: Install deps (Windows, MSYS2/MinGW)
+            ${{ runner.os }}-msys2-clang64-
+      - name: Install deps (Windows, MSYS2 clang64)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: CLANG64
+          # Pin the install root so the test step's absolute PATH (C:\msys64\clang64\bin)
+          # matches whatever setup-msys2 provisions; without this the action installs
+          # into runner.temp and toolchain lookups fall through to the wrong MinGW.
+          location: C:\msys64
           # A full `update` costs several minutes; the pinned packages are
           # installed directly instead.
           update: false
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-ccache
-            mingw-w64-x86_64-xz
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-zlib
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-ccache
+            mingw-w64-clang-x86_64-llvm
+            mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-binutils
+            mingw-w64-clang-x86_64-gendef
+            mingw-w64-clang-x86_64-xz
+            mingw-w64-clang-x86_64-sqlite3
+            mingw-w64-clang-x86_64-zlib
+            diffutils
       - name: Install editor deps (Windows)
         if: runner.os == 'Windows' && inputs.create_release
         shell: msys2 {0}
@@ -200,16 +223,12 @@ jobs:
         # lowercase names), and game2d degrades gracefully without them.
         run: >-
           pacman -S --noconfirm --needed
-          mingw-w64-x86_64-qt6-base
-          mingw-w64-x86_64-glew
-      - name: Install LLVM (Windows)
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: pacman -S --noconfirm --needed mingw-w64-x86_64-llvm mingw-w64-x86_64-clang mingw-w64-x86_64-lld
+          mingw-w64-clang-x86_64-qt6-base
+          mingw-w64-clang-x86_64-glew
       - name: Set CMAKE_PREFIX_PATH (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
-        run: echo "CMAKE_PREFIX_PATH=/mingw64" >> "$GITHUB_ENV"
+        run: echo "CMAKE_PREFIX_PATH=/clang64" >> "$GITHUB_ENV"
 
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -223,7 +242,7 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build \
-            -G "${{ matrix.generator }}" \
+            -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -239,7 +258,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cmake -S . -B build \
-            -G "${{ matrix.generator }}" \
+            -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -444,7 +463,7 @@ jobs:
               [ -f "$exe" ] || continue
               while read -r dll; do
                 if [ -f "$dll" ]; then cp -f "$dll" "$target/" 2>/dev/null || true; fi
-              done < <(ldd "$exe" 2>/dev/null | awk '{print $3}' | grep '^/mingw64/bin/' || true)
+              done < <(ldd "$exe" 2>/dev/null | awk '{print $3}' | grep '^/clang64/bin/' || true)
             done < <(find "$target" -maxdepth 1 -name '*.exe' 2>/dev/null)
           done
           ls -la staged/vortex staged/vmake || true
@@ -499,8 +518,15 @@ jobs:
         if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
-          $env:VORTEX_GCC_DIR = "C:/msys64/mingw64"
+          # setup-msys2 installs into C:\msys64 (location input); the clang64
+          # toolchain must win every toolchain lookup (compile AND vtcc link).
+          $env:PATH = "C:\msys64\clang64\bin;C:\msys64\usr\bin;$env:PATH"
+          $env:VORTEX_GCC_DIR = "C:/msys64/clang64"
+          # test_ffi extdef-loads ../bin/libzlib.dll at compile and runtime.
+          if (-not (Test-Path bin\libzlib.dll)) {
+            $z = "C:\msys64\clang64\bin\libzlib.dll"
+            if (Test-Path $z) { Copy-Item $z bin\ -Force }
+          }
           pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
             -j 4 -t 120 -Retries 2 -JUnit "report-${{ matrix.os }}.xml"
 
@@ -558,13 +584,13 @@ jobs:
 
   # Qt Installer Framework installers. This runs per OS on top of the staged
   # artifacts, in parallel with each other, so it never extends the build
-  # job's critical path. A QIF failure is reported but must not block the
-  # plain zip release, hence the job-level continue-on-error.
+  # job's critical path. Installer failures do NOT abort the pipeline: the
+  # release job's publish gate turns a failed installer into a downgrade
+  # (prerelease + -beta tag) instead of silently shipping it.
   installer:
     name: Installer on ${{ matrix.os }}
     needs: [prepare, build]
     if: ${{ !cancelled() && inputs.create_release }}
-    continue-on-error: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -632,8 +658,9 @@ jobs:
 
   release:
     name: Release with test report
-    needs: [build, installer]
+    needs: [build, installer, vscode-extension]
     # Runs even when some tests failed; skipped only if the user disabled it.
+    # Whether a release is actually created is decided by the publish gate.
     if: ${{ always() && inputs.create_release }}
     runs-on: ubuntu-latest
     # Extra headroom: downloads every artifact, including the installers.
@@ -721,6 +748,109 @@ jobs:
             printf '__GH_AW_EOF__\n'
           } >> "$GITHUB_OUTPUT"
 
+      # 测试报告按系统分块写入 job summary（Windows / Linux / macOS）。
+      - name: Write per-OS test summary blocks
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/per_os_summary.py test_summary.json \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      # 发布门禁（需求 2/3）：
+      #   可发布 = 三平台编译成功 && Windows/macOS installer 成功
+      #            && VS Code 插件构建成功 && 通过量 >= 总量的 1/3
+      #   降级   = 通过率 < 75% 或任一 installer 失败 -> prerelease + tag 追加 -beta
+      # 编译成功以 staged 制品里存在 vortex 二进制为准（与测试结果无关）；
+      # installer 成功以制品目录非空为准。
+      - name: Evaluate publish gate
+        id: gate
+        env:
+          VSCE_RESULT: ${{ needs.vscode-extension.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          build_ok() {
+            case "$1" in
+              windows-latest) [ -f "dist/staged-$1/vortex/vortex.exe" ] ;;
+              *)              [ -f "dist/staged-$1/vortex/vortex" ] ;;
+            esac
+          }
+          installer_ok() {
+            [ -d "dist/installer-$1" ] && \
+              [ -n "$(find "dist/installer-$1" -type f -print -quit 2>/dev/null)" ]
+          }
+
+          BUILD_LINUX=$(build_ok ubuntu-latest  && echo true || echo false)
+          BUILD_WIN=$(build_ok windows-latest   && echo true || echo false)
+          BUILD_MACOS=$(build_ok macos-latest   && echo true || echo false)
+          INST_LINUX=$(installer_ok ubuntu-latest  && echo true || echo false)
+          INST_WIN=$(installer_ok windows-latest   && echo true || echo false)
+          INST_MACOS=$(installer_ok macos-latest   && echo true || echo false)
+          EXT_OK=$([ "$VSCE_RESULT" = "success" ] && echo true || echo false)
+
+          COUNTS=$(python3 -c '
+          import json
+          d = json.load(open("test_summary.json", encoding="utf-8"))
+          t = d.get("totals", {})
+          total = int(t.get("tests", 0))
+          failed = int(t.get("failed", 0))
+          skipped = int(t.get("skipped", 0))
+          print(total, total - failed - skipped)
+          ')
+          read -r TOTAL PASSED <<< "$COUNTS"
+          [ -n "${TOTAL:-}" ] || { TOTAL=0; PASSED=0; }
+
+          # passed >= total/3  <=>  passed*3 >= total（总量为 0 视为不满足）
+          if [ "$TOTAL" -gt 0 ] && [ "$PASSED" -ge $((TOTAL / 3)) ]; then
+            PASS_THIRD=true
+          else
+            PASS_THIRD=false
+          fi
+          # passed < 75%  <=>  passed*4 < total*3（精确整数比较）
+          PASS_BELOW_75=$(python3 -c "print('true' if $PASSED * 4 < $TOTAL * 3 else 'false')")
+          ANY_INST_FAILED=$([ "$INST_LINUX" = "true" ] && [ "$INST_WIN" = "true" ] && \
+            [ "$INST_MACOS" = "true" ] && echo false || echo true)
+
+          CAN_PUBLISH=$([ "$BUILD_LINUX" = "true" ] && [ "$BUILD_WIN" = "true" ] && \
+            [ "$BUILD_MACOS" = "true" ] && [ "$INST_WIN" = "true" ] && \
+            [ "$INST_MACOS" = "true" ] && [ "$EXT_OK" = "true" ] && \
+            [ "$PASS_THIRD" = "true" ] && echo true || echo false)
+
+          PRERELEASE=false
+          TAG="${{ inputs.version }}"
+          if [ "$CAN_PUBLISH" = "true" ]; then
+            if [ "$PASS_BELOW_75" = "true" ] || [ "$ANY_INST_FAILED" = "true" ]; then
+              PRERELEASE=true
+              case "$TAG" in
+                *-beta) : ;;          # tag 已带 beta 标记，不重复追加
+                *) TAG="$TAG-beta" ;;
+              esac
+            fi
+          fi
+
+          REASONS=""
+          [ "$BUILD_LINUX" = "true" ] || REASONS+=" Linux 编译失败;"
+          [ "$BUILD_WIN" = "true" ]   || REASONS+=" Windows 编译失败;"
+          [ "$BUILD_MACOS" = "true" ] || REASONS+=" macOS 编译失败;"
+          [ "$INST_WIN" = "true" ]    || REASONS+=" Windows installer 失败;"
+          [ "$INST_MACOS" = "true" ]  || REASONS+=" macOS installer 失败;"
+          [ "$INST_LINUX" = "true" ]  || REASONS+=" Linux installer 失败(允许，触发降级);"
+          [ "$EXT_OK" = "true" ]      || REASONS+=" VS Code 插件构建失败;"
+          [ "$PASS_THIRD" = "true" ]  || REASONS+=" 测试通过量不足总量 1/3 ($PASSED/$TOTAL);"
+
+          {
+            echo "can_publish=$CAN_PUBLISH"
+            echo "prerelease=$PRERELEASE"
+            echo "tag=$TAG"
+            echo "total=$TOTAL"
+            echo "passed=$PASSED"
+            echo "reasons=$REASONS"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Publish gate: can_publish=$CAN_PUBLISH prerelease=$PRERELEASE tag=$TAG passed=$PASSED/$TOTAL"
+          [ -n "$REASONS" ] && echo "Reasons:$REASONS" || true
+
       - name: Generate release notes with AI
         id: notes
         env:
@@ -799,13 +929,15 @@ jobs:
           cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create GitHub Release
-        if: ${{ hashFiles('dist/*.zip') != '' }}
+        # 仅在发布门禁通过时创建；prerelease/tag 由 gate 步骤决定
+        #（测试通过率 < 75% 或任一 installer 失败 -> prerelease + -beta 后缀）。
+        if: ${{ steps.gate.outputs.can_publish == 'true' && hashFiles('dist/*.zip') != '' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.version }}
-          name: Vortex ${{ inputs.version }}
+          tag_name: ${{ steps.gate.outputs.tag }}
+          name: Vortex ${{ steps.gate.outputs.tag }}
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.gate.outputs.prerelease == 'true' }}
           # Re-running the same version must replace the assets instead of
           # failing, so a fixed pipeline can repair an existing release.
           overwrite_files: true
@@ -817,3 +949,29 @@ jobs:
             dist/*.dmg
             dist/vscode-extension/*.vsix
             test_summary.md
+
+      - name: Publish gate report
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 🚦 Publish gate"
+            echo
+            echo "| Condition | Status |"
+            echo "| --- | --- |"
+            echo "| Windows/Linux/macOS compile | builds verified via staged artifacts |"
+            echo "| Windows + macOS installers | required; Linux installer failure only downgrades |"
+            echo "| VS Code extension build | needs.vscode-extension = ${{ needs.vscode-extension.result }} |"
+            echo "| Tests passed | ${{ steps.gate.outputs.passed }}/${{ steps.gate.outputs.total }} (need ≥ 1/3) |"
+            echo
+            echo "Decision: can_publish=**${{ steps.gate.outputs.can_publish }}**, prerelease=**${{ steps.gate.outputs.prerelease }}**, tag=\`${{ steps.gate.outputs.tag }}\`"
+            if [ -n "${{ steps.gate.outputs.reasons }}" ]; then
+              echo
+              echo "Reasons: ${{ steps.gate.outputs.reasons }}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ steps.gate.outputs.can_publish }}" != "true" ]; then
+            echo "::error::Publish conditions not met (see Publish gate report in the summary) — no release was created."
+            exit 1
+          fi

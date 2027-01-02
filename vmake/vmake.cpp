@@ -1040,8 +1040,30 @@ struct Interp {
                    "Build configuration type");
         setDefault("VMAKE_INSTALL_PREFIX", "PATH", "/usr/local",
                    "Install prefix");
-        setDefault("VMAKE_CXX_COMPILER", "FILEPATH", "g++", "C++ compiler");
-        setDefault("VMAKE_C_COMPILER", "FILEPATH", "gcc", "C compiler");
+        // 默认编译器：PATH 上没有 g++/gcc 时（如 MSYS2 CLANG64 只有 clang）
+        // 回退到 clang，避免生成的 Ninja 构建在配置阶段就找不到编译器。
+        auto hasOnPath = [](const char* name) {
+            for (const std::string& dir :
+                 pathEntries(std::getenv("PATH"))) {
+                std::error_code ec;
+                fs::path cand = fs::path(dir) / (std::string(name)
+#ifdef _WIN32
+                    + ".exe"
+#endif
+                );
+                if (fs::is_regular_file(cand, ec)) return true;
+            }
+            return false;
+        };
+        const char* cxxDefault = hasOnPath("g++") ? "g++"
+                                 : hasOnPath("clang++") ? "clang++"
+                                                        : "g++";
+        const char* cDefault = hasOnPath("gcc") ? "gcc"
+                               : hasOnPath("clang") ? "clang"
+                                                    : "gcc";
+        setDefault("VMAKE_CXX_COMPILER", "FILEPATH", cxxDefault,
+                   "C++ compiler");
+        setDefault("VMAKE_C_COMPILER", "FILEPATH", cDefault, "C compiler");
         setDefault("VMAKE_CXX_FLAGS", "STRING", "-O2 -Wall",
                    "Global C++ compiler flags");
         setDefault("VMAKE_C_FLAGS", "STRING", "-O2 -Wall",

@@ -1,0 +1,799 @@
+Run $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+Discovered 121 .vt files.
+Testing 119; skipped 2.
+Explicitly skipped: test_extdef_posix, test_net_posix
+Timeout per step: 120 s
+Mode: golden (interp vs compiler)
+[1/119] err_callstack ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_callstack.err.expected) ---
+err_callstack.vt:3:5: error: Cannot convert 'bad' to int
+  |     int y = int("bad");
+  |     ^
+  at level3 (err_callstack.vt:8)
+  at level2 (err_callstack.vt:12)
+  at level1 (err_callstack.vt:16)
+  --- interp stderr ---
+err_callstack.vt:3:5: error: Cannot convert 'bad' to int
+  |     int y = int("bad");
+  |     ^
+  at level3 (err_callstack.vt:8)
+  at level2 (err_callstack.vt:12)
+  at level1 (err_callstack.vt:16)
+  --- interp stdout ---
+before
+
+[2/119] err_lex ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_lex.err.expected) ---
+err_lex.vt:3:9: error: Unexpected character: '\' (ASCII 92)
+  | int b = \;
+  |         ^
+  --- interp stderr ---
+err_lex.vt:3:9: error: Unexpected character: '\' (ASCII 92)
+  | int b = \;
+  |         ^
+[3/119] err_nested_catch ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_nested_catch.err.expected) ---
+err_nested_catch.vt:3:5: error: Cannot convert 'deep-err' to int
+  |     int x = int("deep-err");
+  |     ^
+  at inner (err_nested_catch.vt:9)
+  at outer (err_nested_catch.vt:16)
+  --- interp stderr ---
+err_nested_catch.vt:3:5: error: Cannot convert 'deep-err' to int
+  |     int x = int("deep-err");
+  |     ^
+  at inner (err_nested_catch.vt:9)
+  at outer (err_nested_catch.vt:16)
+[4/119] err_parse ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_parse.err.expected) ---
+err_parse.vt:2:13: error: Expected parameter name but got '{' ({)
+  | def broken( {
+  |             ^
+  --- interp stderr ---
+err_parse.vt:2:13: error: Expected parameter name but got '{' ({)
+  | def broken( {
+  |             ^
+[5/119] err_reraise ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_reraise.err.expected) ---
+err_reraise.vt:3:5: error: Cannot convert 'zzz' to int
+  |     int v = int("zzz");
+  |     ^
+  at boom (err_reraise.vt:8)
+  at callboom (err_reraise.vt:12)
+  --- interp stderr ---
+err_reraise.vt:3:5: error: Cannot convert 'zzz' to int
+  |     int v = int("zzz");
+  |     ^
+  at boom (err_reraise.vt:8)
+  at callboom (err_reraise.vt:12)
+  --- interp stdout ---
+caught:Cannot convert 'zzz' to int
+
+[6/119] err_typed_reraise ... FAIL (error diagnostics != expected)
+  Exit code: 1 (expected 1..127)
+  --- expected (tests\err_typed_reraise.err.expected) ---
+err_typed_reraise.vt:3:5: error: Cannot convert 'k' to int
+  |     int z = int("k");
+  |     ^
+  at deep (err_typed_reraise.vt:8)
+  at mid (err_typed_reraise.vt:12)
+  --- interp stderr ---
+err_typed_reraise.vt:3:5: error: Cannot convert 'k' to int
+  |     int z = int("k");
+  |     ^
+  at deep (err_typed_reraise.vt:8)
+  at mid (err_typed_reraise.vt:12)
+  --- interp stdout ---
+caught-typed
+
+[7/119] errtest ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[8/119] t1 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[9/119] t2 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[10/119] t3 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[11/119] t4 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[12/119] t5 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[13/119] test_a ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[14/119] test_all ... FAIL (compile error)
+  Compiler output:
+
+[15/119] test_assert ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[16/119] test_atomic ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[17/119] test_auto ... FAIL (compile error)
+  Compiler output:
+
+[18/119] test_b ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[19/119] test_base64 ... FAIL (compile error)
+  Compiler output:
+
+[20/119] test_basic ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[21/119] test_bin_cc ... FAIL (compile error)
+  Compiler output:
+
+[22/119] test_bounds_errors_cc ... FAIL (compile error)
+  Compiler output:
+
+[23/119] test_c ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[24/119] test_cast ... FAIL (compile error)
+  Compiler output:
+
+[25/119] test_class ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[26/119] test_class_inherit ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[27/119] test_comp ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[28/119] test_composite_cc ... FAIL (compile error)
+  Compiler output:
+
+[29/119] test_composite_fn_cc ... FAIL (compile error)
+  Compiler output:
+
+[30/119] test_compound_assign ... FAIL (compile error)
+  Compiler output:
+
+[31/119] test_const_cc ... FAIL (compile error)
+  Compiler output:
+
+[32/119] test_control_expr ... FAIL (compile error)
+  Compiler output:
+
+[33/119] test_csv ... FAIL (compile error)
+  Compiler output:
+
+[34/119] test_datetime ... FAIL (compile error)
+  Compiler output:
+
+[35/119] test_def ... FAIL (compile error)
+  Compiler output:
+
+[36/119] test_default_args_cc ... FAIL (compile error)
+  Compiler output:
+
+[37/119] test_del_cc ... FAIL (compile error)
+  Compiler output:
+
+[38/119] test_dict ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[39/119] test_dict_methods_cc ... FAIL (compile error)
+  Compiler output:
+
+[40/119] test_div ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[41/119] test_extfloat ... FAIL (compile error)
+  Compiler output:
+
+[42/119] test_ffi ... FAIL (compile error)
+  Compiler output:
+D:\a\Vortex\Vortex\tests\test_ffi.vt:5:1: error: extdef 'zlibVersion': cannot load library '../bin/libzlib.dll'
+  | print(zlibVersion());
+
+  | ^
+
+[43/119] test_file ... FAIL (compile error)
+  Compiler output:
+
+[44/119] test_format_cc ... FAIL (compile error)
+  Compiler output:
+
+[45/119] test_fracmod ... FAIL (compile error)
+  Compiler output:
+
+[46/119] test_func ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[47/119] test_global_cc ... FAIL (compile error)
+  Compiler output:
+
+[48/119] test_global_import_cc ... FAIL (compile error)
+  Compiler output:
+
+[49/119] test_global_mod ... FAIL (compile error)
+  Compiler output:
+
+[50/119] test_hash ... FAIL (compile error)
+  Compiler output:
+
+[51/119] test_html ... FAIL (compile error)
+  Compiler output:
+
+[52/119] test_import ... FAIL (compile error)
+  Compiler output:
+
+[53/119] test_json ... FAIL (compile error)
+  Compiler output:
+
+[54/119] test_json_roundtrip_cc ... FAIL (compile error)
+  Compiler output:
+
+[55/119] test_lambda_return_cc ... FAIL (compile error)
+  Compiler output:
+
+[56/119] test_list_methods_cc ... FAIL (compile error)
+  Compiler output:
+
+[57/119] test_list_str_extra_cc ... FAIL (compile error)
+  Compiler output:
+
+[58/119] test_log ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[59/119] test_match ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[60/119] test_math ... FAIL (compile error)
+  Compiler output:
+
+[61/119] test_mathmod ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[62/119] test_mathpow ... FAIL (compile error)
+  Compiler output:
+
+[63/119] test_mod_import ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[64/119] test_mod_operator ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[65/119] test_mod_str ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[66/119] test_mod_str_cc ... FAIL (compile error)
+  Compiler output:
+
+[67/119] test_modules ... FAIL (compile error)
+  Compiler output:
+[ERROR] an error message
+
+[68/119] test_modules_r3d_g2d ... FAIL (compile error)
+  Compiler output:
+
+[69/119] test_named_args_cc ... FAIL (compile error)
+  Compiler output:
+
+[70/119] test_net ... FAIL (compile error)
+  Compiler output:
+
+[71/119] test_noop ... FAIL (compile error)
+  Compiler output:
+
+[72/119] test_numeric_assign_cc ... FAIL (compile error)
+  Compiler output:
+
+[73/119] test_operator ... FAIL (compile error)
+  Compiler output:
+
+[74/119] test_operator_forms ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[75/119] test_operator_forms_cc ... FAIL (compile error)
+  Compiler output:
+
+[76/119] test_os ... FAIL (compile error)
+  Compiler output:
+
+[77/119] test_p1 ... FAIL (compile error)
+  Compiler output:
+
+[78/119] test_p1_full ... FAIL (compile error)
+  Compiler output:
+
+[79/119] test_p2 ... FAIL (compile error)
+  Compiler output:
+
+[80/119] test_p3_closure ... FAIL (compile error)
+  Compiler output:
+
+[81/119] test_p3_ref ... FAIL (compile error)
+  Compiler output:
+
+[82/119] test_p3_try ... FAIL (compile error)
+  Compiler output:
+
+[83/119] test_p4_b ... FAIL (compile error)
+  Compiler output:
+
+[84/119] test_p4_channel_pool ... FAIL (compile error)
+  Compiler output:
+
+[85/119] test_p4_log ... FAIL (compile error)
+  Compiler output:
+ERROR: err 99
+FATAL: fatal
+
+[86/119] test_p4_mod ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[97/119] test_set_ops_cc ... FAIL (compile error)
+  Compiler output:
+
+[98/119] test_spec_forms_cc ... FAIL (compile error)
+  Compiler output:
+
+[99/119] test_spec_methods_cc ... FAIL (compile error)
+  Compiler output:
+
+[100/119] test_sql ... FAIL (compile error)
+  Compiler output:
+
+[101/119] test_st ... FAIL (compile error)
+  Compiler output:
+
+[102/119] test_stack_queue_cc ... FAIL (compile error)
+  Compiler output:
+
+[103/119] test_str ... FAIL (compile error)
+  Compiler output:
+
+[104/119] test_stringlist ... FAIL (compile error)
+  Compiler output:
+
+[105/119] test_strmod ... FAIL (compile error)
+  Compiler output:
+
+[106/119] test_sys ... FAIL (compile error)
+  Compiler output:
+
+[107/119] test_thread ... FAIL (compile error)
+  Compiler output:
+
+[108/119] test_thread_cas_cc ... FAIL (compile error)
+  Compiler output:
+
+[109/119] test_thread_full ... FAIL (compile error)
+  Compiler output:
+
+[110/119] test_thread2 ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[111/119] test_truthiness_cc ... FAIL (compile error)
+  Compiler output:
+
+[112/119] test_try_recv_cc ... FAIL (compile error)
+  Compiler output:
+
+[113/119] test_type ... FAIL (compile error)
+  Compiler output:
+
+[114/119] test_uint_cc ... FAIL (compile error)
+  Compiler output:
+
+[115/119] test_undset_cc ... FAIL (compile error)
+  Compiler output:
+
+[116/119] test_varargs_cc ... FAIL (compile error)
+  Compiler output:
+
+[117/119] test_x ... FAIL (compile error)
+  Compiler output:
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6dfc): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text+0x6edd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0x35): undefined reference to `std::codecvt<wchar_t, char, int>::codecvt(unsigned long long)'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.text$_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_[_ZNSt10filesystem7__cxx114path10_S_convertIcEEDaPKT_S5_]+0xdd): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE[_ZTVSt18codecvt_utf8_utf16IwLm1114111ELSt12codecvt_mode0EE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x20): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_out(int&, wchar_t const*, wchar_t const*, wchar_t const*&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x28): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_unshift(int&, char*, char*, char*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x30): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_in(int&, char const*, char const*, char const*&, wchar_t*, wchar_t*, wchar_t*&) const'
+C:/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: D:/a/Vortex/Vortex/build/lib/libvortex_runtime.a(runtime.cpp.obj):runtime.cpp:(.rdata$_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE[_ZTVNSt10filesystem7__cxx114path8_CodecvtIwEE]+0x48): undefined reference to `std::__codecvt_utf8_utf16_base<wchar_t>::do_length(int&, char const*, char const*, unsigned long long) const'
+collect2.exe: error: ld returned 1 exit status
+[Link] g++ failed (code 1)
+
+[118/119] test_xml ... FAIL (compile error)
+  Compiler output:
+
+[119/119] test_zip ... FAIL (compile error)
+  Compiler output:
+
+================================
+119 FAILED
+Skipped: test_extdef_posix, test_net_posix
+JUnit report: D:\a\Vortex\Vortex\tests\report-windows-latest.xml

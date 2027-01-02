@@ -18,12 +18,15 @@ struct Diagnostic {
     std::string message;
 };
 
-// 源码按行拆分（0 基下标，显示行号 = index + 1）
+// 源码按行拆分（0 基下标，显示行号 = index + 1）。
+// 行尾 '\r' 去除：源码文件可能是 CRLF（Windows checkout），保留会把 CR 带进
+// 诊断输出，与 .err.expected（LF）比对失败。
 inline std::vector<std::string> split_source_lines(const std::string& src) {
     std::vector<std::string> lines;
     std::string line;
     for (char c : src) {
         if (c == '\n') {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             lines.push_back(line);
             line.clear();
         } else {
