@@ -426,9 +426,27 @@ if(VORTEX_WITH_LLVM)
             target_compile_definitions(vtcc PRIVATE VORTEX_LOCAL_OPT_LIB="D:/gcc/opt/lib")
         endif()
 
-        # ======= LLD：让 vtcc 生成的 exe 不用外部 g++，改用 LLVM 的 lld 链接 =======
-        option(VORTEX_USE_LLD "Use CPM to build LLD, so generated exes link via lld instead of external g++" ON)
-        if(VORTEX_USE_LLD AND _CPM_OK AND NOT TARGET lld)
+        # ======= LLD：vtcc 生成 exe 的链接器选择 =======
+        # 优先使用系统已安装的 lld（CI：clang64 pacman / brew llvm / apt lld），
+        # 找不到且 VORTEX_USE_LLD=ON 时才经 CPM 从源码构建（需要网络）。
+        option(VORTEX_USE_LLD "Build LLD via CPM when no system lld exists (GNU toolchain standalone linking)" ON)
+        set(_vortex_lld_hints)
+        if(LLVM_DIR)
+            # LLVM_DIR = <llvm>/lib/cmake/llvm → <llvm>/bin（macOS brew llvm 等）
+            get_filename_component(_vortex_llvm_root "${LLVM_DIR}" DIRECTORY)
+            get_filename_component(_vortex_llvm_root "${_vortex_llvm_root}" DIRECTORY)
+            get_filename_component(_vortex_llvm_root "${_vortex_llvm_root}" DIRECTORY)
+            list(APPEND _vortex_lld_hints "${_vortex_llvm_root}/bin")
+        endif()
+        if(DEFINED ENV{VORTEX_GCC_DIR})
+            list(APPEND _vortex_lld_hints "$ENV{VORTEX_GCC_DIR}/bin")
+        endif()
+        find_program(VORTEX_SYSTEM_LLD_EXECUTABLE
+            NAMES ld.lld lld
+            HINTS ${_vortex_lld_hints}
+            PATH_SUFFIXES bin)
+        if(VORTEX_USE_LLD AND _CPM_OK AND NOT TARGET lld AND
+           NOT VORTEX_SYSTEM_LLD_EXECUTABLE)
             # 复用本项目已编译的 LLVM 构建（LLVM_DIR），standalone 构建 lld；
             # 需要能访问网络（GIT_TAG 对应 llvm 23.1）。
             # 注意: CPMAddPackage 失败(如离线)会让配置报错; 彻底离线请 -DVORTEX_USE_LLD=OFF。
@@ -447,12 +465,26 @@ if(VORTEX_WITH_LLVM)
                             "LLVM_ENABLE_ZLIB OFF")
         endif()
         if(TARGET lld)
-            # 向 vtcc 注入 lld 可执行文件路径；CodeGen 据此切换链接命令（不再调 g++）
-            target_compile_definitions(vtcc PRIVATE VORTEX_LLD="$<TARGET_FILE:lld>")
-            message(STATUS "Vortex LLD: will link generated exes with LLD (no external g++)")
-        else()
-            message(STATUS "Vortex LLD: LLD unavailable (offline or not built), falling back to g++ for linking generated exes")
+            set(VORTEX_LLD_PROG "$<TARGET_FILE:lld>")
+        elseif(VORTEX_SYSTEM_LLD_EXECUTABLE)
+            set(VORTEX_LLD_PROG "${VORTEX_SYSTEM_LLD_EXECUTABLE}")
         endif()
+        # 工具链标记：vtcc 运行期据此选择链接驱动（clang 工具链禁回退 g++，
+        # 避免 libc++/libstdc++ ABI 混用；GNU 工具链允许 g++/lld）。
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_definitions(vtcc PRIVATE VORTEX_TOOLCHAIN_CLANG=1)
+            set(VORTEX_TOOLCHAIN_DESC "clang")
+        else()
+            set(VORTEX_TOOLCHAIN_DESC "GNU")
+        endif()
+        if(VORTEX_LLD_PROG)
+            # 向 vtcc 注入 lld 路径；运行期会做存在性校验并按需回退
+            target_compile_definitions(vtcc PRIVATE VORTEX_LLD="${VORTEX_LLD_PROG}")
+            message(STATUS "Vortex LLD: ${VORTEX_LLD_PROG} (GNU toolchain standalone linking; clang toolchain uses clang++)")
+        else()
+            message(STATUS "Vortex LLD: none found (GNU toolchain links generated exes via g++; clang toolchain always uses clang++)")
+        endif()
+        message(STATUS "Vortex toolchain: ${VORTEX_TOOLCHAIN_DESC} (${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})")
         file(GLOB VORTEX_LLVM_ARCHIVES "${CMAKE_SOURCE_DIR}/.vortex-deps/llvm-build/lib/libLLVM*.a")
         if(VORTEX_LLVM_ARCHIVES)
             # 本地静态 LLVM 组件库存在循环依赖，用 --start-group/--end-group 包裹以整体解析

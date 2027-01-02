@@ -10573,9 +10573,9 @@ static bool lex_parse(const std::string& src, std::string& err, Program& prog,
 }  // namespace cg
 
 // ==================== Lib-O3：外部库与工具链探测 ====================
-#if defined(_WIN32) || defined(VORTEX_LLD)
 // 在 PATH 中查找可执行文件（纯文件系统探测，不依赖 where/which 子进程）。
-// 找到返回规范化绝对路径，找不到返回空串。
+// 找到返回规范化绝对路径，找不到返回空串。链接驱动与 lld 运行期解析共用，
+// 三平台无条件编译（clang 工具链在 POSIX 上同样要用）。
 static std::string find_program_on_path(const std::string& name) {
     namespace fs = std::filesystem;
     const char* pv = std::getenv("PATH");
@@ -10608,9 +10608,8 @@ static std::string find_program_on_path(const std::string& name) {
     }
     return {};
 }
-#endif
 
-#ifdef VORTEX_LLD
+#if defined(VORTEX_LLD) && !defined(VORTEX_TOOLCHAIN_CLANG)
 // MinGW 根目录：优先 $VORTEX_GCC_DIR，其次 PATH 中 g++ 的安装前缀，最后编译期默认值
 static std::string resolve_gcc_root() {
     namespace fs = std::filesystem;
@@ -10628,30 +10627,112 @@ static std::string resolve_gcc_root() {
 }
 #endif
 
+#if defined(VORTEX_LLD) && !defined(VORTEX_TOOLCHAIN_CLANG)
+// vtcc 可执行文件所在目录：release 把 lld 与 vtcc 打包在同一目录，运行期
+// 优先于 PATH 解析，保证不装 LLVM 的机器也能完成 GNU 工具链独立链接。
+static std::string current_exe_dir() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
 #ifdef _WIN32
-// 链接驱动解析（Windows）：g++ 裸命令名交给 PATH 解析时，PATH 顺序可能把链接
-// 带去另一个 MinGW 工具链（其 C++ 运行库与构建 libvortex_runtime.a 的不匹配，
-// 典型症状：undefined reference to std::codecvt<wchar_t, char, mbstate_t>）。
-// 解析顺序：$VORTEX_CXX > $VORTEX_GCC_DIR/bin 下的 clang++/g++（绝对路径，与
-// 构建 runtime 的工具链同源）> PATH 上的 clang++ > PATH 上的 g++。
+    // 不引入 <windows.h>（避免宏污染 LLVM 编译单元），直接声明 kernel32 接口
+    extern "C" unsigned long __stdcall GetModuleFileNameA(
+        void* hModule, char* lpFilename, unsigned long nSize);
+    char buf[4096];
+    unsigned long n = GetModuleFileNameA(nullptr, buf, sizeof(buf));
+    if (n == 0 || n >= sizeof(buf)) return {};
+    return fs::path(std::string(buf, n)).parent_path().string();
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+    uint32_t size = 0;
+    if (_NSGetExecutablePath(nullptr, &size) != 0) {
+        std::vector<char> buf(size + 1, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+        return fs::path(buf.data()).parent_path().string();
+    }
+    return {};
+#else
+#include <unistd.h>
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    buf[n] = '\0';
+    return fs::path(buf).parent_path().string();
+#endif
+}
+
+// 运行期 lld 解析：$VORTEX_LLD > 编译期注入路径（构建机同源环境；跨机分发时
+// 该路径可能不存在，故做存在性校验）> vtcc 同目录（release 自带）>
+// PATH（优先 gnu 驱动 ld.lld）。找不到返回空串。
+static std::string resolve_lld_path() {
+    namespace fs = std::filesystem;
+    auto usable = [](const std::string& p) -> std::string {
+        if (p.empty()) return {};
+        std::error_code e2;
+        if (!fs::exists(fs::path(p), e2)) return {};
+        return p;
+    };
+    if (const char* p = std::getenv("VORTEX_LLD")) {
+        if (std::string s = usable(p); !s.empty()) return s;
+    }
+#ifdef VORTEX_LLD
+    if (std::string s = usable(VORTEX_LLD); !s.empty()) return s;
+#endif
+    std::string exeDir = current_exe_dir();
+    if (!exeDir.empty()) {
+        for (const std::string& n : {"ld.lld", "lld"}) {
+            std::error_code e3;
+            fs::path cand = fs::path(exeDir) / (n
+#ifdef _WIN32
+                + ".exe"
+#endif
+            );
+            if (fs::is_regular_file(cand, e3))
+                return (fs::path(exeDir) / n).string();
+        }
+    }
+    if (std::string s = find_program_on_path("ld.lld"); !s.empty()) return s;
+    if (std::string s = find_program_on_path("lld"); !s.empty()) return s;
+    return {};
+}
+#endif  // VORTEX_LLD && !VORTEX_TOOLCHAIN_CLANG
+
+// 链接驱动解析。工具链类型由 CMake 注入（VORTEX_TOOLCHAIN_CLANG）：
+//   - Clang 工具链（CI 三平台）：只能用 clang++（libc++ ABI），绝不回退 g++
+//     （libstdc++），否则运行库混用（典型症状：undefined reference to
+//     std::codecvt / __codecvt_utf8_utf16_base）。
+//   - GNU 工具链：优先 g++（Windows 下优先 $VORTEX_GCC_DIR/bin 绝对路径，
+//     避免 PATH 顺序把链接带去另一个 MinGW 工具链）。
+// $VORTEX_CXX 任何工具链下都是最高优先级显式覆盖。
+// 返回空串表示 clang 工具链下没有可用 clang++（调用方给出明确错误）。
 static std::string resolve_link_cxx() {
     if (const char* cxx = std::getenv("VORTEX_CXX")) {
         if (*cxx) return cxx;
     }
     namespace fs = std::filesystem;
     std::error_code ec;
+    std::string gpp, clangpp;
     if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
         std::string root(gp);
-        for (const std::string& name : {"clang++.exe", "g++.exe"}) {
-            fs::path cand = fs::path(root) / "bin" / name;
-            if (fs::is_regular_file(cand, ec))
-                return "\"" + cand.string() + "\"";
-        }
-    }
-    if (!find_program_on_path("clang++").empty()) return "clang++";
-    return "g++";
-}
+#ifdef _WIN32
+        fs::path clangCand = fs::path(root) / "bin" / "clang++.exe";
+        if (fs::is_regular_file(clangCand, ec))
+            clangpp = "\"" + clangCand.string() + "\"";
+        fs::path gxxCand = fs::path(root) / "bin" / "g++.exe";
+        if (fs::is_regular_file(gxxCand, ec))
+            gpp = "\"" + gxxCand.string() + "\"";
 #endif
+    }
+    if (clangpp.empty()) clangpp = find_program_on_path("clang++");
+    if (gpp.empty()) gpp = find_program_on_path("g++");
+#ifdef VORTEX_TOOLCHAIN_CLANG
+    (void)gpp;  // clang 工具链禁止回退 g++（ABI 混用）
+    return clangpp;
+#else
+    if (!gpp.empty()) return gpp;
+    if (!clangpp.empty()) return clangpp;
+    return "g++";
+#endif
+}
 
 // 解析 extdef 的 from 库路径：绝对路径原样；相对路径先按"源文件目录"再按 CWD
 static std::string resolve_lib_path(const std::string& lib,
@@ -10959,43 +11040,89 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
 #ifdef VORTEX_LOCAL_OPT_LIB
     linkLibs += std::string(" -L\"") + VORTEX_LOCAL_OPT_LIB + "\"";
 #endif
-#ifdef VORTEX_LLD
-    // ---------- 用 LLVM lld 链接（Windows MinGW：生成 exe 不依赖外部 g++） ----------
-    // 仍需要 MinGW 的 C++ 运行库/启动对象（runtime 是 C++）。其目录优先取
-    // 环境变量 VORTEX_GCC_DIR，否则自动探测 PATH 中 g++ 的安装前缀。
-    std::string gccDir = resolve_gcc_root();
-    if (gccDir.empty())
-        return "[Link] MinGW gcc root not found (set VORTEX_GCC_DIR)";
-    cmd = "\"" + std::string(VORTEX_LLD) + "\" \"" + objPath + "\" \"" + rtLib +
-          "\"" + extraArgs + " -o \"" + cfg.output + "\" -static -L\"" +
-          gccDir + "/lib\" \"" + gccDir + "/lib/crt2.o" +
-          "\" -lmingw32 -lgcc -lstdc++ -lmoldname -lmingwex -lmsvcrt" +
-          " -ladvapi32 -lshell32 -luser32 -lkernel32 -limagehlp -lws2_32 " +
-          linkLibs;
-    if (cfg.debug) cmd += " -g";
-    int rc = std::system(cmd.c_str());
-    if (rc != 0) return "[Link] lld failed (code " + std::to_string(rc) + ")";
+    const bool clangToolchain =
+#if defined(VORTEX_TOOLCHAIN_CLANG)
+        true;
 #else
+        false;
+#endif
+
+#if defined(VORTEX_LLD) && !defined(VORTEX_TOOLCHAIN_CLANG)
+    // ---------- GNU 工具链：standalone lld 链接（生成 exe 不依赖外部 g++） ----------
+    // crt/启动对象与 -lgcc -lstdc++ 库列表是 MinGW GCC 专用，仅在 GNU 工具链
+    // 下启用；lld 路径运行期解析（编译期注入的路径跨机分发会失效），找不到时
+    // 回退到 C++ 驱动（GNU 工具链允许 g++，与 runtime 构建同 ABI）。
+    {
+        std::string lldPath = resolve_lld_path();
+        if (!lldPath.empty()) {
+            std::string gccDir = resolve_gcc_root();
+            if (!gccDir.empty()) {
+                std::string base = lldPath;
+                size_t slash = base.find_last_of("/\\");
+                if (slash != std::string::npos) base = base.substr(slash + 1);
+                for (auto& c : base)
+                    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+                if (base.size() > 4 &&
+                    base.compare(base.size() - 4, 4, ".exe") == 0)
+                    base.resize(base.size() - 4);
+                // 万能驱动 lld 需要显式 flavor；ld.lld 本身就是 gnu 驱动
+                const std::string flavor = (base == "lld") ? "-flavor gnu " : "";
+                cmd = "\"" + lldPath + "\" " + flavor + "\"" + objPath +
+                      "\" \"" + rtLib + "\"" + extraArgs + " -o \"" +
+                      cfg.output + "\" -static -L\"" + gccDir + "/lib\" \"" +
+                      gccDir + "/lib/crt2.o" +
+                      "\" -lmingw32 -lgcc -lstdc++ -lmoldname -lmingwex "
+                      "-lmsvcrt"
+                      " -ladvapi32 -lshell32 -luser32 -lkernel32 -limagehlp "
+                      "-lws2_32 " +
+                      linkLibs;
+                if (cfg.debug) cmd += " -g";
+                llvm::errs() << "[Link] lld: " << lldPath
+                             << " (GNU toolchain)\n";
+                int rc = std::system(cmd.c_str());
+                if (rc != 0)
+                    return "[Link] lld failed (code " + std::to_string(rc) + ")";
+                return {};
+            }
+            llvm::errs() << "[Link] MinGW root not found; lld unusable\n";
+        } else {
+            llvm::errs() << "[Link] lld not found at runtime\n";
+        }
+        llvm::errs() << "[Link] falling back to C++ driver (GNU toolchain)\n";
+    }
+#endif
+
+    // ---------- C++ 驱动链接：clang 工具链唯一途径（绝不回退 g++）；
+    // GNU 工具链无可用 lld 时用 g++/clang++ ----------
+    std::string linkCxx = resolve_link_cxx();
+    if (linkCxx.empty())
+        return "[Link] clang toolchain requires clang++ but none was found "
+               "(no g++ fallback to avoid libc++/libstdc++ ABI mixing; "
+               "install clang or set VORTEX_CXX)";
+    std::string cxxFlags;
 #ifdef _WIN32
     // g++（MinGW GCC/libstdc++）保持全静态；clang++（如 MSYS2 CLANG64，默认
     // libc++）没有 gcc 语义的 -static-libstdc++，依赖 DLL 由发布打包收集。
-    const std::string linkCxx = resolve_link_cxx();
-    std::string cxxFlags =
-        (linkCxx.find("clang++") != std::string::npos)
-            ? " -pthread "
-            : " -static -static-libgcc -static-libstdc++ -pthread ";
+    cxxFlags = clangToolchain
+                   ? " -pthread "
+                   : " -static -static-libgcc -static-libstdc++ -pthread ";
     cmd = linkCxx + " \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs +
           " -o \"" + cfg.output + "\"" + cxxFlags + linkLibs;
 #else
-    // POSIX：外部 extdef 库可为共享库 (.so)，不能整链 -static；libgcc/libstdc++ 仍静态。
-    cmd = "g++ \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs + rpathArgs +
-          " -o \"" + cfg.output +
-          "\" -static-libgcc -static-libstdc++ -pthread " + linkLibs;
+    // 外部 extdef 库可为共享库 (.so)，不能整链 -static；libgcc/libstdc++ 仍静态。
+    cxxFlags = clangToolchain
+                   ? " -pthread "
+                   : " -static-libgcc -static-libstdc++ -pthread ";
+    cmd = linkCxx + " \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs +
+          rpathArgs + " -o \"" + cfg.output + "\"" + cxxFlags + linkLibs;
 #endif
     if (cfg.debug) cmd += " -g";
+    llvm::errs() << "[Link] driver=" << linkCxx
+                 << " toolchain=" << (clangToolchain ? "clang" : "GNU") << "\n";
     int rc = std::system(cmd.c_str());
-    if (rc != 0) return "[Link] g++ failed (code " + std::to_string(rc) + ")";
-#endif
+    if (rc != 0)
+        return "[Link] link failed via " + linkCxx + " (code " +
+               std::to_string(rc) + ")";
     return {};
 }
 

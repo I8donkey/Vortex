@@ -195,10 +195,12 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
-          # Pin the install root so the test step's absolute PATH (C:\msys64\clang64\bin)
-          # matches whatever setup-msys2 provisions; without this the action installs
-          # into runner.temp and toolchain lookups fall through to the wrong MinGW.
-          location: C:\msys64
+          # setup-msys2 会在 location 指定目录下再建一层 msys64（默认
+          # <runner.temp>\msys64）：给 C:\msys64 曾产生 C:\msys64\msys64 双层，
+          # 导致测试步骤硬编码的 C:\msys64\clang64 全部落空。location 给 C:\，
+          # 实际根 = C:\msys64；后续步骤仍用 cygpath 动态探测真实根，不依赖
+          # 固定路径。
+          location: C:\
           # A full `update` costs several minutes; the pinned packages are
           # installed directly instead.
           update: false
@@ -225,10 +227,21 @@ jobs:
           pacman -S --noconfirm --needed
           mingw-w64-clang-x86_64-qt6-base
           mingw-w64-clang-x86_64-glew
-      - name: Set CMAKE_PREFIX_PATH (Windows)
+      - name: Set toolchain paths (Windows)
         if: runner.os == 'Windows'
         shell: msys2 {0}
-        run: echo "CMAKE_PREFIX_PATH=/clang64" >> "$GITHUB_ENV"
+        run: |
+          # 动态探测 MSYS2 实际安装根（cygpath -w /），location 怎么变都不受影响
+          MSYS2_ROOT_WIN=$(cygpath -w /)
+          echo "MSYS2_ROOT_WIN=$MSYS2_ROOT_WIN" >> "$GITHUB_ENV"
+          echo "VORTEX_GCC_DIR=$(cygpath -m /)clang64" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=/clang64" >> "$GITHUB_ENV"
+          echo "MSYS2 root: $MSYS2_ROOT_WIN"
+          # 快速失败：clang64 不完整时立即报错，而不是到测试阶段才链接失败
+          [ -f /clang64/bin/clang++.exe ] || {
+            echo "::error::clang64 toolchain incomplete under $MSYS2_ROOT_WIN (setup-msys2 location mismatch?)"
+            exit 1
+          }
 
       - name: ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -362,6 +375,15 @@ jobs:
                 echo "WARNING: Vortex.app signature verification failed"
             fi
             python3 .github/scripts/deploy_macos.py staged/vmake vmake || true
+            # 打包 lld（brew llvm 自带；随包分发供 vtcc 运行期解析）
+            LLDBIN="$(brew --prefix llvm 2>/dev/null)/bin"
+            if [ -f "$LLDBIN/ld.lld" ]; then
+              cp -f "$LLDBIN/ld.lld" staged/vortex/
+            elif [ -f "$LLDBIN/lld" ]; then
+              cp -f "$LLDBIN/lld" staged/vortex/
+            else
+              echo "::warning::lld not found under $LLDBIN; release package will lack bundled lld."
+            fi
             # Verify the staged archive, not just build/bin. A process launch
             # catches missing dylibs that otool listings alone cannot prove.
             for exe in staged/vortex/vortex staged/vortex/vtpm staged/vmake/vmake; do
@@ -381,6 +403,13 @@ jobs:
               fi
             done
           elif [ "${{ runner.os }}" = "Linux" ]; then
+            # 打包 lld（apt lld 的 /usr/bin/ld.lld；随包分发供 vtcc 运行期解析）
+            LLD_BIN=$(command -v ld.lld || command -v lld || true)
+            if [ -n "$LLD_BIN" ]; then
+              cp -f "$LLD_BIN" staged/vortex/
+            else
+              echo "::warning::lld not found on PATH; release package will lack bundled lld."
+            fi
             # Bundle the Qt runtime so the archived editor starts on machines
             # without Qt installed: RPATH=$ORIGIN resolves the copied libs and
             # the launcher points Qt at the bundled platform plugins.
@@ -448,6 +477,15 @@ jobs:
           cp build/bin/vortex_editor.exe staged/vortex/ 2>/dev/null || true
           cp build/bin/*.dll staged/vortex/ 2>/dev/null || true
           cp build/bin/vmake.exe staged/vmake/ 2>/dev/null || true
+          # 打包 lld 到 vtcc 同目录（vtcc 运行期优先解析同目录 lld，GNU 工具链
+          # 用户本机无需装 LLVM）；先拷贝，后面的 ldd 依赖收集会带上其依赖 DLL
+          if [ -f /clang64/bin/ld.lld.exe ]; then
+            cp -f /clang64/bin/ld.lld.exe staged/vortex/
+          elif [ -f /clang64/bin/lld.exe ]; then
+            cp -f /clang64/bin/lld.exe staged/vortex/
+          else
+            echo "::warning::lld not found under /clang64; release package will lack bundled lld."
+          fi
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vortex/ 2>/dev/null || true
           cp README.md README_zh.md USAGE.md USAGE_zh.md staged/vmake/ 2>/dev/null || true
           mkdir -p staged/vmake/examples
@@ -469,6 +507,37 @@ jobs:
           ls -la staged/vortex staged/vmake || true
 
       # ---------------- test (failures must not block packaging) ----------------
+      # CI 日志中可见实际链接器：vtcc 将链接驱动选择写入 stderr（[Link] 行）。
+      - name: Verify linker selection (Unix vtcc smoke)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          printf 'print("link-smoke")\n' > link_smoke.vt
+          set +e
+          bin/vtcc build link_smoke.vt -o link_smoke 2> link_smoke.err
+          rc=$?
+          cat link_smoke.err
+          set -e
+          if [ $rc -ne 0 ]; then
+            echo "::error::vtcc smoke link failed (exit $rc)"
+            exit 1
+          fi
+          rm -f link_smoke link_smoke.vt link_smoke.o link_smoke.ll link_smoke.err
+      - name: Verify linker selection (Windows vtcc smoke)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:MSYS2_ROOT_WIN\clang64\bin;$env:MSYS2_ROOT_WIN\usr\bin;$env:PATH"
+          Set-Content -Path link_smoke.vt -Value 'print("link-smoke")'
+          & .\bin\vtcc.exe build .\link_smoke.vt -o .\link_smoke.exe 2> link_smoke.err
+          $rc = $LASTEXITCODE
+          Get-Content link_smoke.err | ForEach-Object { Write-Host $_ }
+          if ($rc -ne 0) {
+            echo "::error::vtcc smoke link failed (exit $rc)"
+            exit 1
+          }
+          Remove-Item link_smoke.exe, link_smoke.vt, link_smoke.o, link_smoke.ll, link_smoke.err -ErrorAction SilentlyContinue
+
       - name: Smoke test vmake (Unix)
         if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os != 'Windows' }}
         continue-on-error: true
@@ -518,13 +587,13 @@ jobs:
         if: ${{ always() && (github.event_name == 'pull_request' || inputs.run_tests) && runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          # setup-msys2 installs into C:\msys64 (location input); the clang64
-          # toolchain must win every toolchain lookup (compile AND vtcc link).
-          $env:PATH = "C:\msys64\clang64\bin;C:\msys64\usr\bin;$env:PATH"
-          $env:VORTEX_GCC_DIR = "C:/msys64/clang64"
+          # MSYS2_ROOT_WIN / VORTEX_GCC_DIR 由 "Set toolchain paths" 步骤动态导出
+          # （cygpath -w / 实测安装根），clang64 工具链必须赢得所有工具查找
+          # （编译与 vtcc 链接）。
+          $env:PATH = "$env:MSYS2_ROOT_WIN\clang64\bin;$env:MSYS2_ROOT_WIN\usr\bin;$env:PATH"
           # test_ffi extdef-loads ../bin/libzlib.dll at compile and runtime.
           if (-not (Test-Path bin\libzlib.dll)) {
-            $z = "C:\msys64\clang64\bin\libzlib.dll"
+            $z = Join-Path $env:MSYS2_ROOT_WIN 'clang64\bin\libzlib.dll'
             if (Test-Path $z) { Copy-Item $z bin\ -Force }
           }
           pwsh -NoProfile -ExecutionPolicy Bypass -File tests/runtest.ps1 `
