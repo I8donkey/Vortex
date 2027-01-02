@@ -80,6 +80,18 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "selected matrix: $MATRIX"
 
+      # 三个开关全关时 include 为空，build 会以「Matrix vector does not contain
+      # any values」这种与真实原因无关的报错退出；这里提前给出可读错误。
+      - name: Validate platform selection
+        shell: bash
+        run: |
+          if [ "${{ inputs.build_linux }}" != "true" ] && \
+             [ "${{ inputs.build_windows }}" != "true" ] && \
+             [ "${{ inputs.build_macos }}" != "true" ]; then
+            echo "::error::build_linux / build_windows / build_macos 至少要启用一个平台"
+            exit 1
+          fi
+
   vscode-extension:
     name: Publish VS Code extension
     # Every pipeline run ships the extension too (unless explicitly disabled).
@@ -706,6 +718,14 @@ jobs:
           if [ ${#report_dirs[@]} -gt 0 ]; then
             zip -r test-reports.zip "${report_dirs[@]}"
           fi
+          # 硬断言：门禁通过即创建 release，因此「没有 zip」必须显式失败，而不是
+          # 让 release 步骤的 hashFiles 守卫静默跳过。
+          shopt -s nullglob
+          zips=(vortex-*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::No vortex-*.zip was produced; the staged artifacts are missing."
+            exit 1
+          fi
           ls -la
 
       - name: Collect commit log since last release
@@ -755,8 +775,9 @@ jobs:
             >> "$GITHUB_STEP_SUMMARY"
 
       # 发布门禁（需求 2/3）：
-      #   可发布 = 三平台编译成功 && Windows/macOS installer 成功
+      #   可发布 = 已启用的平台编译成功 && Windows/macOS installer 成功
       #            && VS Code 插件构建成功 && 通过量 >= 总量的 1/3
+      #   未启用（enabled=false）的输入视为中性，不进入失败集合（见 SKIPPED 输出）
       #   降级   = 通过率 < 75% 或任一 installer 失败 -> prerelease + tag 追加 -beta
       # 编译成功以 staged 制品里存在 vortex 二进制为准（与测试结果无关）；
       # installer 成功以制品目录非空为准。
@@ -764,10 +785,24 @@ jobs:
         id: gate
         env:
           VSCE_RESULT: ${{ needs.vscode-extension.result }}
+          # 启用位：未启用项不参与门禁（未启用即不阻塞）
+          EXT_ENABLED: ${{ inputs.publish_extension }}
+          TESTS_ENABLED: ${{ inputs.run_tests }}
+          LINUX_ENABLED: ${{ inputs.build_linux }}
+          WIN_ENABLED: ${{ inputs.build_windows }}
+          MACOS_ENABLED: ${{ inputs.build_macos }}
         shell: bash
         run: |
           set -euo pipefail
 
+          # gate <enabled> <actual>：enabled=true 时取实际结果；enabled=false 时一律视为通过。
+          gate() {
+            if [ "$1" = "true" ]; then
+              if [ "$2" = "true" ]; then echo true; else echo false; fi
+            else
+              echo true
+            fi
+          }
           build_ok() {
             case "$1" in
               windows-latest) [ -f "dist/staged-$1/vortex/vortex.exe" ] ;;
@@ -779,13 +814,13 @@ jobs:
               [ -n "$(find "dist/installer-$1" -type f -print -quit 2>/dev/null)" ]
           }
 
-          BUILD_LINUX=$(build_ok ubuntu-latest  && echo true || echo false)
-          BUILD_WIN=$(build_ok windows-latest   && echo true || echo false)
-          BUILD_MACOS=$(build_ok macos-latest   && echo true || echo false)
-          INST_LINUX=$(installer_ok ubuntu-latest  && echo true || echo false)
-          INST_WIN=$(installer_ok windows-latest   && echo true || echo false)
-          INST_MACOS=$(installer_ok macos-latest   && echo true || echo false)
-          EXT_OK=$([ "$VSCE_RESULT" = "success" ] && echo true || echo false)
+          BUILD_LINUX=$(gate "$LINUX_ENABLED" "$(build_ok ubuntu-latest  && echo true || echo false)")
+          BUILD_WIN=$(gate "$WIN_ENABLED" "$(build_ok windows-latest && echo true || echo false)")
+          BUILD_MACOS=$(gate "$MACOS_ENABLED" "$(build_ok macos-latest   && echo true || echo false)")
+          INST_LINUX=$(gate "$LINUX_ENABLED" "$(installer_ok ubuntu-latest  && echo true || echo false)")
+          INST_WIN=$(gate "$WIN_ENABLED" "$(installer_ok windows-latest && echo true || echo false)")
+          INST_MACOS=$(gate "$MACOS_ENABLED" "$(installer_ok macos-latest   && echo true || echo false)")
+          EXT_OK=$(gate "$EXT_ENABLED" "$([ "$VSCE_RESULT" = "success" ] && echo true || echo false)")
 
           COUNTS=$(python3 -c '
           import json
@@ -805,15 +840,19 @@ jobs:
           else
             PASS_THIRD=false
           fi
+          TEST_OK=$(gate "$TESTS_ENABLED" "$PASS_THIRD")
           # passed < 75%  <=>  passed*4 < total*3（精确整数比较）
           PASS_BELOW_75=$(python3 -c "print('true' if $PASSED * 4 < $TOTAL * 3 else 'false')")
-          ANY_INST_FAILED=$([ "$INST_LINUX" = "true" ] && [ "$INST_WIN" = "true" ] && \
-            [ "$INST_MACOS" = "true" ] && echo false || echo true)
 
-          CAN_PUBLISH=$([ "$BUILD_LINUX" = "true" ] && [ "$BUILD_WIN" = "true" ] && \
-            [ "$BUILD_MACOS" = "true" ] && [ "$INST_WIN" = "true" ] && \
-            [ "$INST_MACOS" = "true" ] && [ "$EXT_OK" = "true" ] && \
-            [ "$PASS_THIRD" = "true" ] && echo true || echo false)
+          ANY_INST_FAILED=false
+          [ "$INST_WIN" = "true" ] || ANY_INST_FAILED=true
+          [ "$INST_MACOS" = "true" ] || ANY_INST_FAILED=true
+
+          CAN_PUBLISH=true
+          for v in "$BUILD_LINUX" "$BUILD_WIN" "$BUILD_MACOS" \
+                   "$INST_WIN" "$INST_MACOS" "$EXT_OK" "$TEST_OK"; do
+            [ "$v" = "true" ] || CAN_PUBLISH=false
+          done
 
           PRERELEASE=false
           TAG="${{ inputs.version }}"
@@ -828,6 +867,12 @@ jobs:
           fi
 
           REASONS=""
+          SKIPPED=""
+          [ "$LINUX_ENABLED" = "true" ]   || SKIPPED+=" Linux 编译（未启用）;"
+          [ "$WIN_ENABLED" = "true" ]     || SKIPPED+=" Windows 编译（未启用）;"
+          [ "$MACOS_ENABLED" = "true" ]   || SKIPPED+=" macOS 编译（未启用）;"
+          [ "$EXT_ENABLED" = "true" ]     || SKIPPED+=" VS Code 插件（未启用）;"
+          [ "$TESTS_ENABLED" = "true" ]   || SKIPPED+=" 测试（未启用）;"
           [ "$BUILD_LINUX" = "true" ] || REASONS+=" Linux 编译失败;"
           [ "$BUILD_WIN" = "true" ]   || REASONS+=" Windows 编译失败;"
           [ "$BUILD_MACOS" = "true" ] || REASONS+=" macOS 编译失败;"
@@ -835,7 +880,7 @@ jobs:
           [ "$INST_MACOS" = "true" ]  || REASONS+=" macOS installer 失败;"
           [ "$INST_LINUX" = "true" ]  || REASONS+=" Linux installer 失败(允许，触发降级);"
           [ "$EXT_OK" = "true" ]      || REASONS+=" VS Code 插件构建失败;"
-          [ "$PASS_THIRD" = "true" ]  || REASONS+=" 测试通过量不足总量 1/3 ($PASSED/$TOTAL);"
+          [ "$TEST_OK" = "true" ]     || REASONS+=" 测试通过量不足总量 1/3 ($PASSED/$TOTAL);"
 
           {
             echo "can_publish=$CAN_PUBLISH"
@@ -844,10 +889,12 @@ jobs:
             echo "total=$TOTAL"
             echo "passed=$PASSED"
             echo "reasons=$REASONS"
+            echo "skipped=$SKIPPED"
           } >> "$GITHUB_OUTPUT"
 
           echo "Publish gate: can_publish=$CAN_PUBLISH prerelease=$PRERELEASE tag=$TAG passed=$PASSED/$TOTAL"
           [ -n "$REASONS" ] && echo "Reasons:$REASONS" || true
+          [ -n "$SKIPPED" ] && echo "::notice::Not enabled (neutral, not blocking):$SKIPPED" || true
 
       - name: Generate release notes with AI
         id: notes
@@ -929,7 +976,9 @@ jobs:
       - name: Create GitHub Release
         # 仅在发布门禁通过时创建；prerelease/tag 由 gate 步骤决定
         #（测试通过率 < 75% 或任一 installer 失败 -> prerelease + -beta 后缀）。
-        if: ${{ steps.gate.outputs.can_publish == 'true' && hashFiles('dist/*.zip') != '' }}
+        # 不再用 hashFiles 对 dist 下的 zip 做二次守卫：那会让「门禁通过但没打包」
+        # 变成静默的绿（通过但不发布）。打包缺失改为打包步骤里的硬断言。
+        if: ${{ steps.gate.outputs.can_publish == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.gate.outputs.tag }}
@@ -961,6 +1010,7 @@ jobs:
             echo "| Windows + macOS installers | required; Linux installer failure only downgrades |"
             echo "| VS Code extension build | needs.vscode-extension = ${{ needs.vscode-extension.result }} |"
             echo "| Tests passed | ${{ steps.gate.outputs.passed }}/${{ steps.gate.outputs.total }} (need ≥ 1/3) |"
+            echo "| Not enabled (neutral, not blocking) | ${{ steps.gate.outputs.skipped }} |"
             echo
             echo "Decision: can_publish=**${{ steps.gate.outputs.can_publish }}**, prerelease=**${{ steps.gate.outputs.prerelease }}**, tag=\`${{ steps.gate.outputs.tag }}\`"
             if [ -n "${{ steps.gate.outputs.reasons }}" ]; then
