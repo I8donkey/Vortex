@@ -3,7 +3,6 @@ name: Build, Test & Release
 # Single pipeline: compile -> test -> package (always) -> release notes with
 # the detailed test report. Replaces the former tests.yml + release.yml.
 on:
-  pull_request:
   workflow_dispatch:
     inputs:
       version:
