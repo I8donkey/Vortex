@@ -1,0 +1,94 @@
+From 1d0bb94c42d7dda1cd3cfff88f2be90e0aedd669 Mon Sep 17 00:00:00 2001
+From: Vortex Dev Agent <agent@i8donkey.local>
+Date: Sat, 2 Jan 2027 20:25:17 +0800
+Subject: [PATCH 2/4] test: add a CRLF err_* baseline and stop washing isolated
+ CR out of comparisons (R3/R5)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+R3：仓库里 121 个 tests/*.vt 全是 LF，include/diagnostics.h 的 CR 剥离
+在仓库内不可见、无法回归。新增 tests/err_lex_crlf.vt（同 err_lex.vt 逐行
+一致，仅行尾 CRLF，注释行改注明 CRLF 版基准）+ err_lex_crlf.err.expected
+（LF，文件名前缀换成 err_lex_crlf.vt）。新建 .gitattributes 用
+`tests/*_crlf.vt text eol=crlf`：Blob 仍是 LF（diff 可读），checkout 在
+任何平台都强制 CRLF，不会被重写成 LF 而静默退化成 err_lex 的重复品。
+
+R5：runtest.ps1 的两处归一化只保留 CRLF -> LF，删除 .Replace("\r","")。
+全量删 \r 会把「源码行尾 CR 被带进诊断」这个真实差异洗白，R3 的用例必须
+配合本次收紧才能在 Windows 上锁住 F2。tests/ 下 162 个受控文件无任何 \r
+字节，收紧不会让现存用例转红。
+---
+ .gitattributes                  |  4 ++++
+ tests/err_lex_crlf.err.expected |  3 +++
+ tests/err_lex_crlf.vt           |  4 ++++
+ tests/runtest.ps1               | 14 ++++++++------
+ 4 files changed, 19 insertions(+), 6 deletions(-)
+ create mode 100644 .gitattributes
+ create mode 100644 tests/err_lex_crlf.err.expected
+ create mode 100644 tests/err_lex_crlf.vt
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..8811d27
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,4 @@
++# CRLF 基准测试源：必须在任何平台（含 Linux/macOS CI）检出为 CRLF，否则
++# include/diagnostics.h 的 CR 剥离行为无法被回归锁定。
++# 用 eol=crlf 而非 -text：Blob 仍是 LF（diff 可读），checkout 强制 CRLF。
++tests/*_crlf.vt text eol=crlf
+diff --git a/tests/err_lex_crlf.err.expected b/tests/err_lex_crlf.err.expected
+new file mode 100644
+index 0000000..666d037
+--- /dev/null
++++ b/tests/err_lex_crlf.err.expected
+@@ -0,0 +1,3 @@
++err_lex_crlf.vt:3:9: error: Unexpected character: '\' (ASCII 92)
++  | int b = \;
++  |         ^
+diff --git a/tests/err_lex_crlf.vt b/tests/err_lex_crlf.vt
+new file mode 100644
+index 0000000..6d9da84
+--- /dev/null
++++ b/tests/err_lex_crlf.vt
+@@ -0,0 +1,4 @@
++# 阶段 1.2 错误用例（CRLF 版基准：锁定 include/diagnostics.h 的 CR 剥离）
++int a = 1;
++int b = \;
++int c = a;
+diff --git a/tests/runtest.ps1 b/tests/runtest.ps1
+index 6f88789..7925546 100644
+--- a/tests/runtest.ps1
++++ b/tests/runtest.ps1
+@@ -358,8 +358,10 @@ foreach ($t in $tests) {
+                         }
+                     }
+                 }
+-                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
+-                $actual   = ([string]$gOut).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
++                # 只做 CRLF -> LF：孤立的 \r 属于真实输出差异，必须暴露
++                #（源码行尾的 CR 由 include/diagnostics.h 在源头剥离）。
++                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").TrimEnd("`n")
++                $actual   = ([string]$gOut).Replace("`r`n","`n").TrimEnd("`n")
+                 $ok = ($gCode -eq 0) -and ($actual -eq $expected)
+                 return [PSCustomObject]@{
+                     TestName = $testName
+@@ -396,10 +398,10 @@ foreach ($t in $tests) {
+                 }
+                 $norm = {
+                     param($s)
+-                    # CRLF -> LF；再清掉残留的孤立 \r（CRLF 源码的源码行在
+-                    # Windows 文本模式 stderr 上会产生 \r\r\n，单次替换后
+-                    # 仍剩一个 \r，导致与 LF 的 .err.expected 比对失败）。
+-                    $t = ([string]$s).Replace("`r`n", "`n").Replace("`r", "")
++                    # 只做 CRLF -> LF（含 Windows 文本模式 stderr/stdout 的 \r\n）。
++                    # 不再删除孤立 \r：源码行尾 CR 属于真实输出差异，必须暴露；
++                    # 源码行的 CR 由 include/diagnostics.h 在源头剥离。
++                    $t = ([string]$s).Replace("`r`n", "`n")
+                     $t = $t.Replace($workDir + [System.IO.Path]::DirectorySeparatorChar, "")
+                     $t = $t.Replace($workDir + "/", "")
+                     return $t.TrimEnd("`n")
+-- 
+2.47.3
+
