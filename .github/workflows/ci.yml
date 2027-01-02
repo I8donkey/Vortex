@@ -209,7 +209,6 @@ jobs:
             mingw-w64-clang-x86_64-llvm
             mingw-w64-clang-x86_64-lld
             mingw-w64-clang-x86_64-binutils
-            mingw-w64-clang-x86_64-gendef
             mingw-w64-clang-x86_64-xz
             mingw-w64-clang-x86_64-sqlite3
             mingw-w64-clang-x86_64-zlib
