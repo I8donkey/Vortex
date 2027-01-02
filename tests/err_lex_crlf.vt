@@ -1,0 +1,4 @@
+# 阶段 1.2 错误用例（CRLF 版基准：锁定 include/diagnostics.h 的 CR 剥离）
+int a = 1;
+int b = \;
+int c = a;

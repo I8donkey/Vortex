@@ -1,0 +1,4 @@
+# CRLF 基准测试源：必须在任何平台（含 Linux/macOS CI）检出为 CRLF，否则
+# include/diagnostics.h 的 CR 剥离行为无法被回归锁定。
+# 用 eol=crlf 而非 -text：Blob 仍是 LF（diff 可读），checkout 强制 CRLF。
+tests/*_crlf.vt text eol=crlf

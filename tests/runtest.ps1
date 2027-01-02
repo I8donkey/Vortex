@@ -358,8 +358,10 @@ foreach ($t in $tests) {
                         }
                     }
                 }
-                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
-                $actual   = ([string]$gOut).Replace("`r`n","`n").Replace("`r","").TrimEnd("`n")
+                # 只做 CRLF -> LF：孤立的 \r 属于真实输出差异，必须暴露
+                #（源码行尾的 CR 由 include/diagnostics.h 在源头剥离）。
+                $expected = [System.IO.File]::ReadAllText($expPath).Replace("`r`n","`n").TrimEnd("`n")
+                $actual   = ([string]$gOut).Replace("`r`n","`n").TrimEnd("`n")
                 $ok = ($gCode -eq 0) -and ($actual -eq $expected)
                 return [PSCustomObject]@{
                     TestName = $testName
@@ -396,10 +398,10 @@ foreach ($t in $tests) {
                 }
                 $norm = {
                     param($s)
-                    # CRLF -> LF；再清掉残留的孤立 \r（CRLF 源码的源码行在
-                    # Windows 文本模式 stderr 上会产生 \r\r\n，单次替换后
-                    # 仍剩一个 \r，导致与 LF 的 .err.expected 比对失败）。
-                    $t = ([string]$s).Replace("`r`n", "`n").Replace("`r", "")
+                    # 只做 CRLF -> LF（含 Windows 文本模式 stderr/stdout 的 \r\n）。
+                    # 不再删除孤立 \r：源码行尾 CR 属于真实输出差异，必须暴露；
+                    # 源码行的 CR 由 include/diagnostics.h 在源头剥离。
+                    $t = ([string]$s).Replace("`r`n", "`n")
                     $t = $t.Replace($workDir + [System.IO.Path]::DirectorySeparatorChar, "")
                     $t = $t.Replace($workDir + "/", "")
                     return $t.TrimEnd("`n")
