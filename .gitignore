@@ -76,3 +76,6 @@ vscode-vortex/*.vsix
 
 # 手动下载的 CI 发布产物
 /*-latest/
+
+# Agent/调试工具上传的附件中转目录（CI 日志等，不入库）
+.attachments/
