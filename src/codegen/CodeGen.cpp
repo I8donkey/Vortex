@@ -55,6 +55,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -10611,7 +10612,9 @@ static std::string find_program_on_path(const std::string& name) {
 #endif
 
 #ifdef VORTEX_LLD
-// MinGW 根目录：优先 $VORTEX_GCC_DIR，其次 PATH 中 g++ 的安装前缀，最后编译期默认值
+// 工具链根目录：优先 $VORTEX_GCC_DIR，其次 PATH 中 g++ 的安装前缀，最后编译期默认值。
+// $VORTEX_GCC_DIR = 运行时/工具链根目录（含 bin/ 与 lib/），与构建
+// libvortex_runtime.a 的工具链同源；名字沿用历史，不表示必须是 GCC。
 static std::string resolve_gcc_root() {
     namespace fs = std::filesystem;
     if (const char* gp = std::getenv("VORTEX_GCC_DIR")) {
@@ -10634,6 +10637,8 @@ static std::string resolve_gcc_root() {
 // 典型症状：undefined reference to std::codecvt<wchar_t, char, mbstate_t>）。
 // 解析顺序：$VORTEX_CXX > $VORTEX_GCC_DIR/bin 下的 clang++/g++（绝对路径，与
 // 构建 runtime 的工具链同源）> PATH 上的 clang++ > PATH 上的 g++。
+// $VORTEX_GCC_DIR = 运行时/工具链根目录（含 bin/ 与 lib/），与构建
+// libvortex_runtime.a 的工具链同源；名字沿用历史，不表示必须是 GCC。
 static std::string resolve_link_cxx() {
     if (const char* cxx = std::getenv("VORTEX_CXX")) {
         if (*cxx) return cxx;
@@ -10650,6 +10655,50 @@ static std::string resolve_link_cxx() {
     }
     if (!find_program_on_path("clang++").empty()) return "clang++";
     return "g++";
+}
+
+// 链接驱动器名判定（Windows）：resolve_link_cxx() 可能返回裸名（clang++）、
+// 带引号的绝对路径（"C:/msys64/clang64/bin/clang++.exe"），而 VORTEX_CXX 还可能
+// 是「可执行文件 + 参数」的整串。只按「第一个 token 的 basename、大小写不敏感、
+// 去掉 .exe」判断，避免路径里偶然出现 clang++ 时误判；指向 clang 的 cc/c++ 软链
+// 先归一化再判 basename。
+static std::string to_lower_ascii(std::string s) {
+    for (char& c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+static std::string link_driver_basename(const std::string& cmd) {
+    namespace fs = std::filesystem;
+    std::string first = cmd;
+    bool inQuote = false;
+    for (size_t i = 0; i < first.size(); ++i) {
+        if (first[i] == '"') {
+            inQuote = !inQuote;
+        } else if (!inQuote && (first[i] == ' ' || first[i] == '\t')) {
+            first.resize(i);
+            break;
+        }
+    }
+    if (first.size() >= 2 && first.front() == '"' && first.back() == '"')
+        first = first.substr(1, first.size() - 2);
+    std::error_code ec;
+    fs::path p(first);
+    // 裸名交给 PATH 解析，不能按 CWD 归一化；带路径的才解析软链
+    if (p.has_parent_path()) {
+        fs::path canon = fs::weakly_canonical(p, ec);
+        if (!ec) p = canon;
+    }
+    std::string name = to_lower_ascii(p.filename().string());
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0)
+        name.erase(name.size() - 4);
+    return name;
+}
+
+// 只有 clang++ 走 libc++（无 gcc 语义的 -static-libstdc++）；g++/其他一律按
+// MinGW GCC 全静态处理。
+static bool is_clang_link_driver(const std::string& cmd) {
+    return link_driver_basename(cmd) == "clang++";
 }
 #endif
 
@@ -10671,6 +10720,8 @@ static std::string resolve_lib_path(const std::string& lib,
 #ifdef _WIN32
 // MinGW 工具目录（gendef/dlltool 所在）：优先 $VORTEX_GCC_DIR（含其 bin/），
 // 其次探测 PATH 中 gendef/dlltool 所在目录；找不到返回空串（按裸命令名由 PATH 解析）。
+// $VORTEX_GCC_DIR = 运行时/工具链根目录（含 bin/ 与 lib/），与构建
+// libvortex_runtime.a 的工具链同源；名字沿用历史，不表示必须是 GCC。
 static std::string gcc_tools_dir() {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -10980,10 +11031,9 @@ std::string build_vortex_exe(const std::string& src, const BuildConfig& cfg,
     // g++（MinGW GCC/libstdc++）保持全静态；clang++（如 MSYS2 CLANG64，默认
     // libc++）没有 gcc 语义的 -static-libstdc++，依赖 DLL 由发布打包收集。
     const std::string linkCxx = resolve_link_cxx();
-    std::string cxxFlags =
-        (linkCxx.find("clang++") != std::string::npos)
-            ? " -pthread "
-            : " -static -static-libgcc -static-libstdc++ -pthread ";
+    std::string cxxFlags = is_clang_link_driver(linkCxx)
+                               ? " -pthread "
+                               : " -static -static-libgcc -static-libstdc++ -pthread ";
     cmd = linkCxx + " \"" + objPath + "\" \"" + rtLib + "\"" + extraArgs +
           " -o \"" + cfg.output + "\"" + cxxFlags + linkLibs;
 #else
